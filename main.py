@@ -3,6 +3,7 @@ import os
 import discord
 from discord.ext import commands
 
+ADMIN_ROLE_ID = 1584356336353673236
 MAX_SIZE = 8 * 1024 * 1024  # 8 ميجا
 ALLOWED = ("image/png", "image/jpeg", "image/gif")
 TYPES = {"افتار": "avatar", "أفتار": "avatar", "بنر": "banner"}
@@ -10,7 +11,7 @@ TYPES = {"افتار": "avatar", "أفتار": "avatar", "بنر": "banner"}
 intents = discord.Intents.default()
 intents.message_content = True  # لازم تفعّله من موقع المطورين أيضاً
 
-bot = commands.Bot(command_prefix="-", intents=intents, help_command=None)
+bot = commands.Bot(command_prefix="..", intents=intents, help_command=None)
 
 
 @bot.event
@@ -22,21 +23,24 @@ async def on_ready():
 async def on_command_error(ctx, error):
     if isinstance(error, commands.CommandNotFound):
         return
-    if isinstance(error, commands.NotOwner):
-        await ctx.reply("❌ هذا الأمر لصاحب البوت فقط.")
+    if isinstance(error, commands.MissingRole):
+        await ctx.reply("❌ هذا الأمر لرتبة الأدمن فقط.")
+        return
+    if isinstance(error, commands.NoPrivateMessage):
+        await ctx.reply("❌ استخدم الأمر داخل السيرفر.")
         return
     raise error
 
 
 @bot.command(name="تغيير")
-@commands.is_owner()
+@commands.has_role(ADMIN_ROLE_ID)
 async def change(ctx, kind: str = None):
     field = TYPES.get(kind)
     if field is None or not ctx.message.attachments:
         await ctx.reply(
             "الاستخدام (مع إرفاق صورة):\n"
-            "`-تغيير افتار`\n"
-            "`-تغيير بنر`"
+            "`..تغيير افتار`\n"
+            "`..تغيير بنر`"
         )
         return
 
