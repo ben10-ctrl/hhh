@@ -16,6 +16,7 @@ ZOOM_CHANNEL_ID = 1584356029981007927
 ZOOM_SIZE = 512  # حجم الصورة بعد التكبير
 ZOOM_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "zoom.txt")
 EMOJI_RE = re.compile(r"<(a?):(\w+):(\d+)>")
+ADMIN_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "admin.png")
 MENU_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "menu.png")
 E = {}  # الإيموجيات المخصصة
 EMOJI_NAMES = ("yes", "no", "trash", "edit", "on", "off", "up", "down", "left", "right")
@@ -81,12 +82,8 @@ async def on_ready():
 async def on_command_error(ctx, error):
     if isinstance(error, commands.CommandNotFound):
         return
-    if isinstance(error, commands.MissingRole):
-        await reply(ctx, f"{ico('no')} هذا الأمر لرتبة الأدمن فقط.")
-        return
-    if isinstance(error, commands.NoPrivateMessage):
-        await reply(ctx, f"{ico('no')} استخدم الأمر داخل السيرفر.")
-        return
+    if isinstance(error, (commands.MissingRole, commands.NoPrivateMessage)):
+        return  # غير الأدمن: البوت ما يرد
     raise error
 
 
@@ -178,7 +175,7 @@ class EditView(discord.ui.View):
     async def interaction_check(self, interaction):
         if any(r.id == ADMIN_ROLE_ID for r in getattr(interaction.user, "roles", [])):
             return True
-        await interaction.response.send_message(f"{ico('no')} لرتبة الأدمن فقط.", ephemeral=True)
+        await interaction.response.defer()  # تجاهل بدون رد
         return False
 
     @discord.ui.button(label="كتابة / تعديل", style=discord.ButtonStyle.primary)
@@ -311,7 +308,7 @@ class ZoomView(discord.ui.View):
     async def interaction_check(self, interaction):
         if any(r.id == ADMIN_ROLE_ID for r in getattr(interaction.user, "roles", [])):
             return True
-        await interaction.response.send_message(f"{ico('no')} لرتبة الأدمن فقط.", ephemeral=True)
+        await interaction.response.defer()  # تجاهل بدون رد
         return False
 
     async def set_state(self, interaction, state):
@@ -335,8 +332,11 @@ async def zoom(ctx):
 
 
 @bot.command(name="اوامر", aliases=["أوامر"])
-@commands.has_role(ADMIN_ROLE_ID)
-async def commands_menu(ctx):
+async def commands_menu(ctx, section: str = None):
+    if section in ("ادارية", "إدارية", "اداريه", "إداريه"):
+        if any(r.id == ADMIN_ROLE_ID for r in getattr(ctx.author, "roles", [])):
+            await reply(ctx, file=discord.File(ADMIN_FILE, "admin.png"))
+        return
     await reply(ctx, file=discord.File(MENU_FILE, "menu.png"))
 
 
