@@ -530,12 +530,19 @@ async def games_menu(ctx):
 
 # ===== لعبة المزرعة =====
 FARM_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "farms.json")
-CROPS = {  # الاسم، السعر، مدة النمو بالثواني، سعر البيع، اللون
-    "wheat": ("قمح", 10, 120, 13, (245, 200, 70)),
-    "carrot": ("جزر", 25, 600, 28, (255, 130, 50)),
-    "berry": ("فراولة", 60, 1800, 63, (255, 60, 110)),
-    "pumpkin": ("يقطين", 150, 7200, 153, (255, 160, 20)),
+FARM_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "farm")
+TIMEZONE_OFFSET = 3  # توقيت اللعبة: UTC+3
+CROPS = {  # الاسم، سعر البذرة، مدة النمو بالثواني، اللون، المستوى المطلوب. البيع = السعر + 3
+    "wheat": ("قمح", 10, 120, (230, 190, 80), 1),
+    "potato": ("بطاطس", 15, 300, (190, 150, 90), 1),
+    "carrot": ("جزر", 25, 600, (240, 125, 35), 1),
+    "tomato": ("طماطم", 40, 1200, (225, 55, 45), 2),
+    "berry": ("فراولة", 60, 1800, (240, 60, 110), 3),
+    "corn": ("ذرة", 90, 3600, (250, 225, 70), 4),
+    "pumpkin": ("يقطين", 150, 7200, (245, 140, 20), 5),
+    "melon": ("بطيخ", 220, 14400, (40, 110, 60), 6),
 }
+FERTILIZER = 5
 
 
 async def save_farms():
@@ -549,15 +556,32 @@ async def save_farms():
 
 
 def get_farm(farms, user_id):
-    return farms.setdefault(str(user_id), {"coins": 100, "size": 4, "plots": {}})
+    farm = farms.setdefault(str(user_id), {"coins": 100, "size": 4, "plots": {}})
+    farm.setdefault("seeds", {})
+    farm.setdefault("xp", 0)
+    return farm
+
+
+def level(farm):
+    return 1 + farm["xp"] // 20
+
+
+def buy_seeds(farm, key, amount):
+    name, price, _, _, need = CROPS[key]
+    if level(farm) < need:
+        return f"{name} يحتاج مستوى {need}."
+    if amount * price > farm["coins"]:
+        return f"رصيدك يكفي {farm['coins'] // price} بذرة {name} بس."
+    farm["coins"] -= amount * price
+    farm["seeds"][key] = farm["seeds"].get(key, 0) + amount
+    return f"اشتريت {amount} بذرة {name}."
 
 
 def plant(farm, key, now):
-    """يزرع كل الأراضي الفاضية اللي يكفي رصيدها، ويرجّع عددها."""
-    price, count = CROPS[key][1], 0
+    count = 0
     for i in range(farm["size"]):
-        if str(i) not in farm["plots"] and farm["coins"] >= price:
-            farm["coins"] -= price
+        if str(i) not in farm["plots"] and farm["seeds"].get(key, 0) > 0:
+            farm["seeds"][key] -= 1
             farm["plots"][str(i)] = [key, now + CROPS[key][2]]
             count += 1
     return count
@@ -565,8 +589,9 @@ def plant(farm, key, now):
 
 def harvest(farm, now):
     ready = [i for i, (_, end) in farm["plots"].items() if end <= now]
-    gained = sum(CROPS[farm["plots"].pop(i)[0]][3] for i in ready)
+    gained = sum(CROPS[farm["plots"].pop(i)[0]][1] + 3 for i in ready)
     farm["coins"] += gained
+    farm["xp"] += len(ready)
     return len(ready), gained
 
 
@@ -574,17 +599,9 @@ def plot_price(farm):
     return 100 * (farm["size"] - 3) ** 2
 
 
-TIMEZONE_OFFSET = 3  # توقيت اللعبة: UTC+3
-
-
-FARM_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "farm")
-
-
-def paste(image, name, x, y, scale=1.0):
-    sprite = Image.open(os.path.join(FARM_DIR, f"{name}.png")).convert("RGBA")
-    if scale != 1:
-        sprite = sprite.resize((int(sprite.width * scale), int(sprite.height * scale)), Image.LANCZOS)
-    image.paste(sprite, (int(x), int(y)), sprite)
+def project(x, y, z=0):  # منظور المشهد (بدقة مضاعفة)
+    k = 420 / (145 - y)
+    return (800 + (x - 50) * k * 2, (170 + (55 - z) * k) * 2)
 
 
 def draw_farm(farm, hour=None):
@@ -592,52 +609,121 @@ def draw_farm(farm, hour=None):
     if hour is None:
         hour = (now / 3600 + TIMEZONE_OFFSET) % 24
     night = hour < 6 or hour >= 18
-    dusk = 5 <= hour < 7 or 16.5 <= hour < 18.5
-    background = "bg_dusk" if dusk else "bg_night" if night else "bg_day"
-    image = Image.open(os.path.join(FARM_DIR, f"{background}.png")).convert("RGB")
-    progress = ((hour - 6) % 12) / 12  # مكان الشمس أو القمر
-    x, y = 70 + 660 * progress, 180 - 130 * math.sin(math.pi * progress)
-    paste(image, "moon" if night else "sun", x - (50 if night else 65), y - (50 if night else 65))
-    paste(image, "house", 8, 120)
-    if night:  # الحيوانات نايمة في الحظيرة
-        paste(image, "barn", 5, 400)
-    else:
-        for name, px, py in (("cow", 35, 405), ("sheep", 15, 545), ("chicken", 172, 590)):
-            paste(image, name, px, py)
+    name = "view_night.png" if night else "view_day.png"
+    base = Image.open(os.path.join(FARM_DIR, name)).convert("RGBA")
+    layer = Image.new("RGBA", (1600, 1400))
+    draw = ImageDraw.Draw(layer)
+
+    def tone(c):
+        light = (0.42, 0.52, 0.75) if night else (1.1, 0.96, 0.82)
+        return tuple(min(255, int(a * b)) for a, b in zip(c, light))
+
+    def rect(x0, y0, x1, y1, color):
+        draw.polygon([project(x0, y0), project(x1, y0), project(x1, y1), project(x0, y1)], fill=tone(color))
+
+    # الشمس أو القمر يتحرك حسب الساعة
+    progress = ((hour - 6) % 12) / 12
+    sx, sy = (100 + 600 * progress) * 2, (190 - 140 * math.sin(math.pi * progress)) * 2
+    draw.ellipse((sx - 48, sy - 48, sx + 48, sy + 48), fill=(232, 236, 240) if night else (255, 228, 150))
+
+    labels = []
     for i in range(9):
-        x, y = 295 + (i % 3) * 165, 215 + (i // 3) * 158
-        if i >= farm["size"]:
-            paste(image, "locked", x, y)
+        x, y = 42 + (i % 3) * 19, 16 + (i // 3) * 25
+        center = project(x + 8, y + 12)
+        if i >= farm["size"]:  # أرض مقفلة: عشب وسياج ولوحة
+            for fx in range(0, 17, 4):
+                for fy in (y, y + 21):
+                    draw.line([project(x + fx, fy), project(x + fx, fy, 2)], fill=tone((150, 108, 68)), width=7)
+            cx, cy = center
+            draw.arc((cx - 16, cy - 46, cx + 16, cy - 6), 180, 360, fill=tone((225, 222, 205)), width=7)
+            draw.rounded_rectangle((cx - 24, cy - 28, cx + 24, cy + 10), 6, fill=tone((225, 222, 205)))
             continue
-        paste(image, "plot", x, y)
+        rect(x - 1, y - 1, x + 17, y + 22, (118, 88, 58))
+        rect(x, y, x + 16, y + 21, (92, 62, 42))
         crop = farm["plots"].get(str(i))
+        left = max(0, int(crop[1] - now)) if crop else 0
+        if crop and not left:
+            corners = [project(x, y), project(x + 16, y), project(x + 16, y + 21), project(x, y + 21)]
+            draw.line(corners + corners[:1], fill=(255, 235, 110), width=8)
+        for k in range(8):
+            rect(x + 1 + k * 1.95, y + 1, x + 1.8 + k * 1.95, y + 20, (66, 43, 30))
         if not crop:
             continue
-        key, end = crop
-        left = max(0, int(end - now))
-        grow = 1 if not left else 0.4 + 0.45 * (1 - left / CROPS[key][2])
-        if not left:  # توهج تحت المحصول الجاهز
-            glow = Image.new("RGBA", (160, 160))
-            ImageDraw.Draw(glow).ellipse((18, 50, 142, 132), fill=(255, 240, 120, 170))
-            glow = glow.filter(ImageFilter.GaussianBlur(12))
-            image.paste(glow, (x, y), glow)
-        paste(image, key, x + 80 - 65 * grow, y + 86 - 78 * grow, grow)
-        draw = ImageDraw.Draw(image)
-        if not left:
-            for sx, sy in ((28, 40), (135, 52), (118, 24)):  # لمعات
-                draw.line((x + sx - 8, y + sy, x + sx + 8, y + sy), fill=(255, 255, 190), width=3)
-                draw.line((x + sx, y + sy - 8, x + sx, y + sy + 8), fill=(255, 255, 190), width=3)
-        else:
-            label = f"{left // 3600}:{left % 3600 // 60:02}:{left % 60:02}"
-            draw.rounded_rectangle((x + 25, y + 112, x + 125, y + 142), 10, fill=(20, 14, 40))
-            draw.text((x + 75, y + 127), label, font=ImageFont.load_default(21), fill="white", anchor="mm")
-    draw = ImageDraw.Draw(image)
-    draw.rounded_rectangle((14, 14, 170, 62), 16, fill=(20, 14, 40))
-    draw.text((92, 38), f"$ {farm['coins']}", font=ImageFont.load_default(30), fill=(255, 215, 80), anchor="mm")
+        key = crop[0]
+        color = CROPS[key][3]
+        grow = 1 if not left else 0.3 + 0.6 * (1 - left / CROPS[key][2])
+        rnd = random.Random(i)
+        for row in range(6):
+            for col in range(5):
+                px, py = x + 1.8 + col * 3.1 + rnd.uniform(-0.4, 0.4), y + 2 + row * 3.5
+                stem = (200, 170, 80) if key == "wheat" else (70, 135, 52)
+                draw.line([project(px, py), project(px, py, 2.6 * grow)], fill=tone(stem), width=6)
+                if key == "wheat":
+                    a, b = project(px, py, 2.8 * grow)
+                    draw.ellipse((a - 5, b - 11, a + 5, b + 9), fill=tone(color))
+                    continue
+                high = {"corn": 3.2, "tomato": 1.8}.get(key, 0.9)
+                a, b = project(px, py, high * grow)
+                r = (145 - py) ** -1 * (900 if key in ("pumpkin", "melon") else 560) * grow
+                draw.ellipse((a - r * 1.3, b - r, a + r * 0.2, b + r * 0.3), fill=tone((66, 140, 50)))
+                draw.ellipse((a - r * 0.6, b - r * 0.7, a + r * 0.9, b + r * 0.8), fill=tone(color))
+        if left:
+            labels.append((center, f"{left // 3600}:{left % 3600 // 60:02}:{left % 60:02}"))
+
+    if night:  # الحيوانات نايمة في الحظيرة
+        ax, ay = project(16, 93, 16)
+        for n, size in enumerate((28, 38, 50)):
+            draw.text((ax + n * 30, ay - n * 36), "z", font=ImageFont.load_default(size), fill="white")
+    for (cx, cy), text in labels:
+        draw.rounded_rectangle((cx - 66, cy - 22, cx + 66, cy + 22), 14, fill=(20, 14, 40, 235))
+        draw.text((cx, cy), text, font=ImageFont.load_default(30), fill="white", anchor="mm")
+    draw.rounded_rectangle((24, 24, 520, 112), 30, fill=(20, 14, 40, 235))
+    draw.text((272, 68), f"$ {farm['coins']}   LV {level(farm)}", font=ImageFont.load_default(46),
+              fill=(255, 215, 80), anchor="mm")
+    base.alpha_composite(layer.resize((800, 700), Image.LANCZOS))
     output = io.BytesIO()
-    image.save(output, "PNG")
+    base.convert("RGB").save(output, "JPEG", quality=88)
     output.seek(0)
-    return discord.File(output, "farm.png")
+    return discord.File(output, "farm.jpg")
+
+
+def farm_status(farm, note=""):
+    owned = "، ".join(f"{CROPS[k][0]} {n}" for k, n in farm["seeds"].items() if n) or "ما عندك"
+    return f"{note}\n**بذورك:** {owned}"
+
+
+async def show_farm(interaction, view, action):
+    farm = get_farm(FARMS, view.player_id)
+    note = action(farm) or ""
+    await interaction.response.edit_message(
+        content=farm_status(farm, note), attachments=[draw_farm(farm)], view=view)
+    if not await save_farms():
+        await interaction.followup.send("تعذر الحفظ الآن، جرب بعد شوي.", ephemeral=True)
+
+
+class AmountModal(discord.ui.Modal):
+    amount = discord.ui.TextInput(label="كم بذرة؟", default="1", max_length=4)
+
+    def __init__(self, view, key):
+        super().__init__(title=f"شراء بذور {CROPS[key][0]}")
+        self.view, self.key = view, key
+
+    async def on_submit(self, interaction):
+        text = self.amount.value.strip()
+
+        def action(farm):
+            if not text.isdecimal() or int(text) < 1:
+                return "اكتب رقم صحيح أكبر من صفر."
+            return buy_seeds(farm, self.key, int(text))
+
+        await show_farm(interaction, self.view, action)
+
+
+def crop_options(buy):
+    return [discord.SelectOption(
+        label=f"{name} | {price}$" if buy else name, value=key,
+        description=f"مستوى {need}، ينضج بعد {secs // 60} دقيقة، يبيع {price + 3}$")
+        for key, (name, price, secs, _, need) in CROPS.items()]
 
 
 class FarmView(discord.ui.View):
@@ -651,61 +737,75 @@ class FarmView(discord.ui.View):
         await interaction.response.send_message("هذي مو مزرعتك، اكتب `..مزرعتي`", ephemeral=True)
         return False
 
-    async def act(self, interaction, action):
-        farm = get_farm(FARMS, self.player_id)
-        note = action(farm)
-        await interaction.response.edit_message(content=note, attachments=[draw_farm(farm)], view=self)
-        if not await save_farms():
-            await interaction.followup.send("تعذر الحفظ الآن، جرب بعد شوي.", ephemeral=True)
+    @discord.ui.select(placeholder="متجر البذور", options=crop_options(True), row=0)
+    async def shop(self, interaction, select):
+        await interaction.response.send_modal(AmountModal(self, select.values[0]))
 
-    @discord.ui.select(placeholder="ازرع في الأراضي الفاضية", options=[
-        discord.SelectOption(label=f"{name} | سعره {cost}$", value=key,
-                             description=f"ينضج بعد {secs // 60} دقيقة، ويبيع بـ {sell}$")
-        for key, (name, cost, secs, sell, _) in CROPS.items()
-    ])
-    async def plant_menu(self, interaction, select):
+    @discord.ui.select(placeholder="ازرع من بذورك", options=crop_options(False), row=1)
+    async def seeds_menu(self, interaction, select):
         key = select.values[0]
 
         def action(farm):
             count = plant(farm, key, time.time())
-            return f"زرعت {count} أرض {CROPS[key][0]}." if count else "ما في أرض فاضية أو رصيدك ما يكفي."
+            return f"زرعت {count} أرض {CROPS[key][0]}." if count else "ما عندك بذور منه أو ما في أرض فاضية."
 
-        await self.act(interaction, action)
+        await show_farm(interaction, self, action)
 
-    @discord.ui.button(label="حصاد", style=discord.ButtonStyle.success)
+    @discord.ui.button(label="حصاد", style=discord.ButtonStyle.success, row=2)
     async def harvest_button(self, interaction, button):
         def action(farm):
             count, gained = harvest(farm, time.time())
             return f"حصدت {count} وربحت {gained}$" if count else "ما في محصول جاهز."
 
-        await self.act(interaction, action)
+        await show_farm(interaction, self, action)
 
-    @discord.ui.button(label="تحديث", style=discord.ButtonStyle.secondary)
+    @discord.ui.button(label="تحديث", row=2)
     async def refresh_button(self, interaction, button):
-        await self.act(interaction, lambda farm: None)
+        await show_farm(interaction, self, lambda farm: "")
 
-    @discord.ui.button(label="شراء أرض", style=discord.ButtonStyle.primary)
+    @discord.ui.button(label="سماد 5$", row=2)
+    async def fertilize_button(self, interaction, button):
+        def action(farm):
+            now = time.time()
+            growing = [p for p in farm["plots"].values() if p[1] > now]
+            if not growing or farm["coins"] < FERTILIZER:
+                return "تحتاج محصول ينمو و 5$."
+            farm["coins"] -= FERTILIZER
+            for plot in growing:
+                plot[1] = now + (plot[1] - now) / 2
+            return "السماد قلّص الوقت المتبقي للنص."
+
+        await show_farm(interaction, self, action)
+
+    @discord.ui.button(label="شراء أرض", style=discord.ButtonStyle.primary, row=2)
     async def buy_button(self, interaction, button):
         def action(farm):
+            price = plot_price(farm)
             if farm["size"] >= 9:
                 return "وصلت أكبر حجم للمزرعة."
-            price = plot_price(farm)
             if farm["coins"] < price:
                 return f"تحتاج {price}$ لشراء أرض جديدة."
             farm["coins"] -= price
             farm["size"] += 1
             return f"اشتريت أرض جديدة بـ {price}$"
 
-        await self.act(interaction, action)
+        await show_farm(interaction, self, action)
+
+    @discord.ui.button(label="المتصدرين", row=2)
+    async def top_button(self, interaction, button):
+        best = sorted(FARMS.items(), key=lambda item: item[1].get("xp", 0), reverse=True)[:5]
+        lines = [f"{n}. <@{uid}> — مستوى {1 + f.get('xp', 0) // 20}، {f['coins']}$"
+                 for n, (uid, f) in enumerate(best, 1)]
+        await interaction.response.send_message("\n".join(lines) or "لا يوجد بعد.", ephemeral=True)
 
 
 @bot.command(name="مزرعتي", aliases=["مزرعه", "مزرعة"])
 async def my_farm(ctx):
     farm = get_farm(FARMS, ctx.author.id)
-    if farm["coins"] < 10 and not farm["plots"]:
+    if farm["coins"] < 10 and not farm["plots"] and not any(farm["seeds"].values()):
         farm["coins"] = 50  # إعانة للمفلس
+    await reply(ctx, farm_status(farm), file=draw_farm(farm), view=FarmView(ctx.author.id))
     await save_farms()
-    await reply(ctx, file=draw_farm(farm), view=FarmView(ctx.author.id))
 
 
 token = os.getenv("DISCORD_TOKEN")
