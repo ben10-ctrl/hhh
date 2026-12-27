@@ -1,9 +1,12 @@
 import asyncio
 import io
+import json
 import os
 import random
 import re
+import time
 
+import aiohttp
 import discord
 from discord.ext import commands
 from PIL import Image, ImageDraw, ImageFont, ImageSequence
@@ -11,10 +14,8 @@ from PIL import Image, ImageDraw, ImageFont, ImageSequence
 ADMIN_ROLE_ID = 1584356336353673236
 MAX_SIZE = 8 * 1024 * 1024  # 8 ميجا
 ALLOWED = ("image/png", "image/jpeg", "image/gif")
-NOTE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "note.txt")
 ZOOM_CHANNEL_ID = 1584356029981007927
 ZOOM_SIZE = 512  # حجم الصورة بعد التكبير
-ZOOM_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "zoom.txt")
 EMOJI_RE = re.compile(r"<(a?):(\w+):(\d+)>")
 ADMIN_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "admin.png")
 MENU_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "menu.png")
@@ -28,12 +29,40 @@ intents.message_content = True  # لازم تفعّله من موقع المطو
 
 
 
+# ===== الحفظ في Upstash =====
+UPSTASH_URL = os.getenv("UPSTASH_REDIS_REST_URL")
+UPSTASH_TOKEN = os.getenv("UPSTASH_REDIS_REST_TOKEN")
+STATE = {"note": "", "zoom": "off"}
+FARMS = {}
+farm_lock = asyncio.Lock()
+DB_ERRORS = (aiohttp.ClientError, asyncio.TimeoutError)
+
+
+async def db(*command):
+    timeout = aiohttp.ClientTimeout(total=10)
+    headers = {"Authorization": f"Bearer {UPSTASH_TOKEN}"}
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        async with session.post(UPSTASH_URL, json=list(command), headers=headers) as response:
+            response.raise_for_status()
+            return (await response.json())["result"]
+
+
+async def load_data():
+    # إذا فشل التحميل يوقف البوت، عشان ما يكتب بيانات فاضية فوق المحفوظة
+    STATE["note"] = await db("GET", "bot:note") or ""
+    STATE["zoom"] = await db("GET", "bot:zoom") or "off"
+    saved = await db("GET", "bot:farms")
+    if saved:
+        FARMS.update(json.loads(saved))
+    elif os.path.exists(FARM_FILE):  # نقل المزارع القديمة مرة وحدة
+        with open(FARM_FILE, encoding="utf-8") as f:
+            FARMS.update(json.load(f))
+        await save_farms()
+    bot.activity = note_activity(STATE["note"])
+
+
 def load_note():
-    try:
-        with open(NOTE_FILE, encoding="utf-8") as f:
-            return f.read()
-    except FileNotFoundError:
-        return ""
+    return STATE["note"]
 
 
 def note_activity(text):
@@ -44,7 +73,6 @@ bot = commands.Bot(
     command_prefix="..",
     intents=intents,
     help_command=None,
-    activity=note_activity(load_note()),  # يرجّع النوت بعد إعادة التشغيل
 )
 
 
@@ -54,6 +82,7 @@ def ico(name):
 
 @bot.event
 async def setup_hook():
+    await load_data()
     # يرفع الإيموجيات على تطبيق البوت مرة وحدة، وبعدها يستخدمها مباشرة
     try:
         existing = {x.name: x for x in await bot.fetch_application_emojis()}
@@ -122,8 +151,8 @@ async def set_note(text):
     activity = note_activity(text)
     await bot.change_presence(activity=activity)
     bot.activity = activity  # يبقى بعد إعادة الاتصال
-    with open(NOTE_FILE, "w", encoding="utf-8") as f:
-        f.write(text)
+    STATE["note"] = text
+    await db("SET", "bot:note", text)
 
 
 async def get_bio():
@@ -156,7 +185,7 @@ async def apply(interaction, save, value, success):
     await interaction.response.defer(ephemeral=True, thinking=True)
     try:
         await save(value)
-    except (discord.HTTPException, OSError) as e:
+    except (discord.HTTPException, OSError, *DB_ERRORS) as e:
         await interaction.followup.send(f"{ico('no')} صار خطأ:\n{e}", ephemeral=True)
         return
     await interaction.followup.send(success, ephemeral=True)
@@ -223,11 +252,7 @@ async def bio(ctx, target: str = None):
 
 
 def zoom_enabled():
-    try:
-        with open(ZOOM_FILE, encoding="utf-8") as f:
-            return f.read() == "on"
-    except FileNotFoundError:
-        return False
+    return STATE["zoom"] == "on"
 
 
 def enlarge(data, size):
@@ -312,9 +337,12 @@ class ZoomView(discord.ui.View):
         return False
 
     async def set_state(self, interaction, state):
-        with open(ZOOM_FILE, "w", encoding="utf-8") as f:
-            f.write(state)
+        STATE["zoom"] = state
         await interaction.response.edit_message(embed=zoom_embed(), view=self)
+        try:
+            await db("SET", "bot:zoom", state)
+        except DB_ERRORS as error:
+            print(f"فشل الحفظ: {error!r}")
 
     @discord.ui.button(label="تشغيل", style=discord.ButtonStyle.success)
     async def on_button(self, interaction, button):
@@ -499,8 +527,163 @@ async def games_menu(ctx):
     await reply(ctx, file=discord.File(GAMES_FILE, "games.png"))
 
 
+# ===== لعبة المزرعة =====
+FARM_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "farms.json")
+CROPS = {  # الاسم، السعر، مدة النمو بالثواني، سعر البيع، اللون
+    "wheat": ("قمح", 10, 120, 18, (245, 200, 70)),
+    "carrot": ("جزر", 25, 600, 50, (255, 130, 50)),
+    "berry": ("فراولة", 60, 1800, 135, (255, 60, 110)),
+    "pumpkin": ("يقطين", 150, 7200, 360, (255, 160, 20)),
+}
+
+
+async def save_farms():
+    async with farm_lock:
+        try:
+            await db("SET", "bot:farms", json.dumps(FARMS))
+            return True
+        except DB_ERRORS as error:
+            print(f"فشل حفظ المزارع: {error!r}")
+            return False
+
+
+def get_farm(farms, user_id):
+    return farms.setdefault(str(user_id), {"coins": 100, "size": 4, "plots": {}})
+
+
+def plant(farm, key, now):
+    """يزرع كل الأراضي الفاضية اللي يكفي رصيدها، ويرجّع عددها."""
+    price, count = CROPS[key][1], 0
+    for i in range(farm["size"]):
+        if str(i) not in farm["plots"] and farm["coins"] >= price:
+            farm["coins"] -= price
+            farm["plots"][str(i)] = [key, now + CROPS[key][2]]
+            count += 1
+    return count
+
+
+def harvest(farm, now):
+    ready = [i for i, (_, end) in farm["plots"].items() if end <= now]
+    gained = sum(CROPS[farm["plots"].pop(i)[0]][3] for i in ready)
+    farm["coins"] += gained
+    return len(ready), gained
+
+
+def plot_price(farm):
+    return 100 * (farm["size"] - 3) ** 2
+
+
+def draw_farm(farm):
+    image = Image.new("RGB", (540, 620), (10, 8, 26))
+    draw = ImageDraw.Draw(image)
+    draw.text((30, 38), f"$ {farm['coins']}", font=ImageFont.load_default(40), fill=(255, 215, 80), anchor="lm")
+    now = time.time()
+    for i in range(9):
+        x, y = 20 + (i % 3) * 172, 85 + (i // 3) * 176
+        cx = x + 78
+        if i >= farm["size"]:  # أرض مقفلة
+            draw.rounded_rectangle((x, y, x + 156, y + 160), 18, fill=(22, 18, 38), outline=(70, 60, 100), width=3)
+            draw.arc((cx - 20, y + 45, cx + 20, y + 95), 180, 360, fill=(120, 110, 150), width=7)
+            draw.rounded_rectangle((cx - 30, y + 70, cx + 30, y + 115), 8, fill=(120, 110, 150))
+            continue
+        crop = farm["plots"].get(str(i))
+        ready = bool(crop) and crop[1] <= now
+        draw.rounded_rectangle((x, y, x + 156, y + 160), 18, fill=(70, 38, 28),
+                               outline=(90, 255, 170) if ready else (190, 90, 255), width=7 if ready else 3)
+        for line in range(y + 30, y + 150, 30):
+            draw.line((x + 14, line, x + 142, line), fill=(50, 26, 20), width=8)
+        if not crop:
+            continue
+        color = CROPS[crop[0]][4]
+        left = max(0, int(crop[1] - now))
+        size = 34 if ready else 10 + int(18 * (1 - left / CROPS[crop[0]][2]))
+        draw.line((cx, y + 110, cx, y + 70), fill=(70, 220, 100), width=8)
+        draw.ellipse((cx - 30, y + 62, cx, y + 80), fill=(70, 220, 100))
+        draw.ellipse((cx, y + 62, cx + 30, y + 80), fill=(70, 220, 100))
+        draw.ellipse((cx - size, y + 66 - size, cx + size, y + 66 + size), fill=color)
+        if not ready:
+            label = f"{left // 3600}:{left % 3600 // 60:02}:{left % 60:02}"
+            draw.rounded_rectangle((x + 28, y + 118, x + 128, y + 150), 10, fill=(10, 8, 26))
+            draw.text((cx, y + 134), label, font=ImageFont.load_default(22), fill="white", anchor="mm")
+    output = io.BytesIO()
+    image.save(output, "PNG")
+    output.seek(0)
+    return discord.File(output, "farm.png")
+
+
+class FarmView(discord.ui.View):
+    def __init__(self, player_id):
+        super().__init__(timeout=600)
+        self.player_id = player_id
+
+    async def interaction_check(self, interaction):
+        if interaction.user.id == self.player_id:
+            return True
+        await interaction.response.send_message("هذي مو مزرعتك، اكتب `..مزرعتي`", ephemeral=True)
+        return False
+
+    async def act(self, interaction, action):
+        farm = get_farm(FARMS, self.player_id)
+        note = action(farm)
+        await interaction.response.edit_message(content=note, attachments=[draw_farm(farm)], view=self)
+        if not await save_farms():
+            await interaction.followup.send("تعذر الحفظ الآن، جرب بعد شوي.", ephemeral=True)
+
+    @discord.ui.select(placeholder="ازرع في الأراضي الفاضية", options=[
+        discord.SelectOption(label=f"{name} | سعره {cost}$", value=key,
+                             description=f"ينضج بعد {secs // 60} دقيقة، ويبيع بـ {sell}$")
+        for key, (name, cost, secs, sell, _) in CROPS.items()
+    ])
+    async def plant_menu(self, interaction, select):
+        key = select.values[0]
+
+        def action(farm):
+            count = plant(farm, key, time.time())
+            return f"زرعت {count} أرض {CROPS[key][0]}." if count else "ما في أرض فاضية أو رصيدك ما يكفي."
+
+        await self.act(interaction, action)
+
+    @discord.ui.button(label="حصاد", style=discord.ButtonStyle.success)
+    async def harvest_button(self, interaction, button):
+        def action(farm):
+            count, gained = harvest(farm, time.time())
+            return f"حصدت {count} وربحت {gained}$" if count else "ما في محصول جاهز."
+
+        await self.act(interaction, action)
+
+    @discord.ui.button(label="تحديث", style=discord.ButtonStyle.secondary)
+    async def refresh_button(self, interaction, button):
+        await self.act(interaction, lambda farm: None)
+
+    @discord.ui.button(label="شراء أرض", style=discord.ButtonStyle.primary)
+    async def buy_button(self, interaction, button):
+        def action(farm):
+            if farm["size"] >= 9:
+                return "وصلت أكبر حجم للمزرعة."
+            price = plot_price(farm)
+            if farm["coins"] < price:
+                return f"تحتاج {price}$ لشراء أرض جديدة."
+            farm["coins"] -= price
+            farm["size"] += 1
+            return f"اشتريت أرض جديدة بـ {price}$"
+
+        await self.act(interaction, action)
+
+
+@bot.command(name="مزرعتي", aliases=["مزرعه", "مزرعة"])
+async def my_farm(ctx):
+    farm = get_farm(FARMS, ctx.author.id)
+    if farm["coins"] < 10 and not farm["plots"]:
+        farm["coins"] = 50  # إعانة للمفلس
+    await save_farms()
+    await reply(ctx, file=draw_farm(farm), view=FarmView(ctx.author.id))
+
+
 token = os.getenv("DISCORD_TOKEN")
 if not token:
     raise SystemExit("المتغير DISCORD_TOKEN غير موجود")
+
+if not UPSTASH_URL or not UPSTASH_TOKEN:
+    raise SystemExit("أضف متغيرات Upstash: UPSTASH_REDIS_REST_URL و UPSTASH_REDIS_REST_TOKEN")
 
 bot.run(token)
