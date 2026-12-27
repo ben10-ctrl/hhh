@@ -53,7 +53,6 @@ def ico(name):
 
 @bot.event
 async def setup_hook():
-    await load_tiles()
     # يرفع الإيموجيات على تطبيق البوت مرة وحدة، وبعدها يستخدمها مباشرة
     try:
         existing = {x.name: x for x in await bot.fetch_application_emojis()}
@@ -341,7 +340,6 @@ async def commands_menu(ctx):
     await reply(ctx, file=discord.File(MENU_FILE, "menu.png"))
 
 
-TILES = {}  # إيموجيات مربعات 2048
 TILE_COLORS = [(60,45,110),(80,50,140),(110,55,170),(150,60,200),(190,70,220),(220,70,180),(255,80,130),(255,130,80),(220,180,50),(60,190,140),(40,170,220)]
 
 
@@ -384,43 +382,25 @@ def can_move(board):
     return any(move(board, d)[0] != board for d in ("up", "down", "left", "right"))
 
 
-def draw_tile(value):
-    """يرسم مربع واحد كإيموجي (PNG)."""
-    image = Image.new("RGBA", (128, 128))
+def draw_board(board, score):
+    image = Image.new("RGB", (500, 580), (10, 8, 26))
     draw = ImageDraw.Draw(image)
-    color = TILE_COLORS[min(value.bit_length() - 2, len(TILE_COLORS) - 1)] if value else (32, 24, 64)
-    draw.rounded_rectangle((3, 3, 125, 125), 24, fill=color, outline=(190, 90, 255), width=3)
-    if value:
-        digits = len(str(value))
-        size = {1: 82, 2: 68, 3: 54, 4: 42}.get(digits, 34)
-        draw.text((64, 64), str(value), font=ImageFont.load_default(size), fill="white", anchor="mm")
+    draw.text((30, 48), "2048", font=ImageFont.load_default(56), fill=(230, 170, 255), anchor="lm")
+    draw.text((470, 48), f"SCORE {score}", font=ImageFont.load_default(30), fill=(120, 230, 255), anchor="rm")
+    draw.rounded_rectangle((15, 95, 485, 565), 24, fill=(20, 14, 45), outline=(190, 90, 255), width=4)
+    for r in range(4):
+        for c in range(4):
+            x, y = 29 + c * 113, 109 + r * 113
+            value = board[r][c]
+            color = TILE_COLORS[min(value.bit_length() - 2, len(TILE_COLORS) - 1)] if value else (32, 24, 64)
+            draw.rounded_rectangle((x, y, x + 103, y + 103), 16, fill=color)
+            if value:
+                size = 50 if value < 100 else 40 if value < 1000 else 32
+                draw.text((x + 52, y + 52), str(value), font=ImageFont.load_default(size), fill="white", anchor="mm")
     output = io.BytesIO()
-    image.save(output, "PNG")
-    return output.getvalue()
-
-
-TILE_VALUES = [0] + [2 ** i for i in range(1, 18)]
-
-
-async def load_tiles():
-    # البوت يرسم المربعات ويرفعها على تطبيقه مرة وحدة
-    try:
-        existing = {x.name: x for x in await bot.fetch_application_emojis()}
-        for value in TILE_VALUES:
-            name = f"tile_{value}"
-            if name not in existing:
-                existing[name] = await bot.create_application_emoji(name=name, image=draw_tile(value))
-            TILES[value] = str(existing[name])
-    except discord.HTTPException as error:
-        print(f"تعذر تحميل مربعات اللعبة: {error}")
-
-
-def board_text(board, score, note=""):
-    if len(TILES) == len(TILE_VALUES):
-        rows = "\n".join("# " + "".join(TILES[v] for v in row) for row in board)
-    else:  # احتياط إذا ما تحملت الإيموجيات
-        rows = "```\n" + "\n".join(" ".join(f"{v or '.':>5}" for v in row) for row in board) + "\n```"
-    return f"**2048** | النقاط: {score}\n{rows}\n{note}"
+    image.quantize(64).save(output, "PNG", optimize=True)  # ملف أصغر = أسرع
+    output.seek(0)
+    return discord.File(output, "2048.png")
 
 
 class Game2048(discord.ui.View):
@@ -447,7 +427,7 @@ class Game2048(discord.ui.View):
 
     async def update(self, interaction, note=""):
         await interaction.response.edit_message(
-            content=board_text(self.board, self.score, note), view=self
+            content=note or None, attachments=[draw_board(self.board, self.score)], view=self
         )
 
     async def play(self, interaction, direction):
@@ -511,7 +491,7 @@ class Game2048(discord.ui.View):
 @bot.command(name="2048")
 async def play_2048(ctx):
     view = Game2048(ctx.author.id)
-    view.message = await reply(ctx, board_text(view.board, view.score), view=view)
+    view.message = await reply(ctx, file=draw_board(view.board, view.score), view=view)
 
 
 @bot.command(name="العاب", aliases=["ألعاب"])
