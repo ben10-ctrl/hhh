@@ -516,6 +516,188 @@ async def games_menu(ctx):
     await reply(ctx, file=discord.File(GAMES_FILE, "games.png"))
 
 
+# ===== المتاهة المظلمة =====
+MAZE_SIZE = 13
+STEPS = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}
+
+
+def make_maze():
+    """يرجّع مجموعة المربعات المفتوحة (كلها متصلة)."""
+    cells, stack = {(1, 1)}, [(1, 1)]
+    while stack:
+        x, y = stack[-1]
+        options = [(dx, dy) for dx, dy in STEPS.values()
+                   if 0 < x + 2 * dx < MAZE_SIZE and 0 < y + 2 * dy < MAZE_SIZE
+                   and (x + 2 * dx, y + 2 * dy) not in cells]
+        if not options:
+            stack.pop()
+            continue
+        dx, dy = random.choice(options)
+        cells.update({(x + dx, y + dy), (x + 2 * dx, y + 2 * dy)})
+        stack.append((x + 2 * dx, y + 2 * dy))
+    return cells
+
+
+def distances(cells, start):
+    seen, queue = {start: 0}, [start]
+    for x, y in queue:
+        for dx, dy in STEPS.values():
+            nxt = (x + dx, y + dy)
+            if nxt in cells and nxt not in seen:
+                seen[nxt] = seen[(x, y)] + 1
+                queue.append(nxt)
+    return seen
+
+
+class MazeView(discord.ui.View):
+    def __init__(self, player_id):
+        super().__init__(timeout=600)
+        self.player_id = player_id
+        self.message = None
+        self.cells = make_maze()
+        self.player = (1, 1)
+        from_start = distances(self.cells, self.player)
+        self.key = max(from_start, key=from_start.get)
+        from_key = distances(self.cells, self.key)
+        self.door = max(from_key, key=lambda c: min(from_key[c], from_start[c]))  # بعيد عن البداية والمفتاح
+        free = [c for c in self.cells if c not in (self.player, self.key, self.door)]
+        self.oil = set(random.sample(free, 4))
+        self.fuel = int((from_start[self.key] + from_key[self.door]) * 1.4) + 10
+        self.has_key = False
+        self.seen = set()
+        for button, name, text in (
+            (self.up, "up", "فوق"), (self.down, "down", "تحت"),
+            (self.left, "left", "يسار"), (self.right, "right", "يمين"),
+        ):
+            button.emoji = E.get(name)
+            button.label = None if name in E else text
+
+    def draw(self, reveal=False):
+        cell = 40
+        image = Image.new("RGB", (MAZE_SIZE * cell, MAZE_SIZE * cell + 50), (6, 4, 14))
+        draw = ImageDraw.Draw(image)
+        px, py = self.player
+        radius = 2.6 if self.fuel > 10 else 1.6
+        for y in range(MAZE_SIZE):
+            for x in range(MAZE_SIZE):
+                lit = reveal or (x - px) ** 2 + (y - py) ** 2 <= radius ** 2
+                if lit:
+                    self.seen.add((x, y))
+                elif (x, y) not in self.seen:
+                    continue
+                if (x, y) in self.cells:
+                    color = (70, 48, 92) if lit else (30, 22, 44)
+                else:
+                    color = (150, 70, 220) if lit else (58, 32, 90)
+                left, top = x * cell, y * cell + 50
+                draw.rounded_rectangle((left + 1, top + 1, left + cell - 1, top + cell - 1), 7, fill=color)
+                if not lit:
+                    continue
+                cx, cy = left + cell // 2, top + cell // 2
+                if (x, y) == self.door:
+                    draw.rounded_rectangle((cx - 12, cy - 15, cx + 12, cy + 17), 9,
+                                           fill=(90, 255, 170) if self.has_key else (255, 80, 120))
+                elif (x, y) == self.key and not self.has_key:
+                    draw.ellipse((cx - 14, cy - 8, cx + 2, cy + 8), outline=(255, 215, 60), width=5)
+                    draw.line((cx + 2, cy, cx + 15, cy, cx + 15, cy + 9), fill=(255, 215, 60), width=5)
+                elif (x, y) in self.oil:
+                    draw.ellipse((cx - 9, cy - 5, cx + 9, cy + 13), fill=(255, 140, 40))
+                    draw.polygon([(cx - 8, cy), (cx, cy - 15), (cx + 8, cy)], fill=(255, 190, 60))
+        cx, cy = px * cell + cell // 2, py * cell + 50 + cell // 2
+        draw.ellipse((cx - 13, cy - 13, cx + 13, cy + 13), fill=(120, 230, 255), outline="white", width=3)
+        draw.text((14, 25), f"FIRE {self.fuel}", font=ImageFont.load_default(28), fill=(255, 170, 60), anchor="lm")
+        draw.text((MAZE_SIZE * cell - 14, 25), f"KEY {int(self.has_key)}/1",
+                  font=ImageFont.load_default(28), fill=(255, 215, 60), anchor="rm")
+        output = io.BytesIO()
+        image.save(output, "PNG")
+        output.seek(0)
+        return discord.File(output, "maze.png")
+
+    def step(self, direction):
+        """يحرك اللاعب ويرجّع (رسالة، انتهت اللعبة)."""
+        dx, dy = STEPS[direction]
+        target = (self.player[0] + dx, self.player[1] + dy)
+        if target not in self.cells:
+            return None
+        self.player = target
+        self.fuel -= 1
+        note = ""
+        if target in self.oil:
+            self.oil.remove(target)
+            self.fuel += 8
+            note = "لقيت زيت للشعلة! +8"
+        if target == self.key and not self.has_key:
+            self.has_key = True
+            note = "أخذت المفتاح، دور على الباب."
+        if target == self.door:
+            if self.has_key:
+                return f"{ico('yes')} فزت! طلعت من المتاهة وباقي لك {self.fuel}.", True
+            note = "الباب مقفل، تحتاج المفتاح."
+        if self.fuel <= 0:
+            return f"{ico('no')} انطفت الشعلة وضعت في الظلام.", True
+        return note, False
+
+    async def interaction_check(self, interaction):
+        if interaction.user.id == self.player_id:
+            return True
+        await interaction.response.send_message("هذي مو لعبتك، اكتب `..متاهة`", ephemeral=True)
+        return False
+
+    def finish(self):
+        for item in self.children:
+            item.disabled = True
+        self.stop()
+
+    async def play(self, interaction, direction):
+        result = self.step(direction)
+        if result is None:  # جدار
+            await interaction.response.defer()
+            return
+        note, over = result
+        if over:
+            self.finish()
+        await interaction.response.edit_message(
+            content=note or None, attachments=[self.draw(reveal=over)], view=self)
+
+    async def on_timeout(self):
+        self.finish()
+        if self.message:
+            try:
+                await self.message.edit(view=self)
+            except discord.HTTPException:
+                pass
+
+    @discord.ui.button(label="\u200b", disabled=True, row=0)
+    async def gap1(self, interaction, button):
+        pass
+
+    @discord.ui.button(style=discord.ButtonStyle.primary, label="فوق", row=0)
+    async def up(self, interaction, button):
+        await self.play(interaction, "up")
+
+    @discord.ui.button(label="\u200b", disabled=True, row=0)
+    async def gap2(self, interaction, button):
+        pass
+
+    @discord.ui.button(style=discord.ButtonStyle.primary, label="يسار", row=1)
+    async def left(self, interaction, button):
+        await self.play(interaction, "left")
+
+    @discord.ui.button(style=discord.ButtonStyle.primary, label="تحت", row=1)
+    async def down(self, interaction, button):
+        await self.play(interaction, "down")
+
+    @discord.ui.button(style=discord.ButtonStyle.primary, label="يمين", row=1)
+    async def right(self, interaction, button):
+        await self.play(interaction, "right")
+
+
+@bot.command(name="متاهة", aliases=["متاهه"])
+async def maze_game(ctx):
+    view = MazeView(ctx.author.id)
+    view.message = await reply(ctx, file=view.draw(), view=view)
+
+
 token = os.getenv("DISCORD_TOKEN")
 if not token:
     raise SystemExit("المتغير DISCORD_TOKEN غير موجود")
