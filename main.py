@@ -20,7 +20,7 @@ EMOJI_RE = re.compile(r"<(a?):(\w+):(\d+)>")
 MENU_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "menu.png")
 E = {}  # الإيموجيات المخصصة
 EMOJI_NAMES = ("yes", "no", "trash", "edit", "on", "off")
-GUMBALL_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gumball.txt")
+WALLPAPER_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wallpapers.txt")
 TYPES = {"افتار": "avatar", "أفتار": "avatar", "بنر": "banner"}
 
 intents = discord.Intents.default()
@@ -54,7 +54,7 @@ def ico(name):
 
 @bot.event
 async def setup_hook():
-    gumball_loop.start()
+    wallpaper_loop.start()
     # يرفع الإيموجيات على تطبيق البوت مرة وحدة، وبعدها يستخدمها مباشرة
     try:
         existing = {x.name: x for x in await bot.fetch_application_emojis()}
@@ -342,19 +342,19 @@ async def commands_menu(ctx):
     await reply(ctx, file=discord.File(MENU_FILE, "menu.png"))
 
 
-gumball_queue = []
+wallpaper_queue = []
 
 
-def gumball_channel():
+def wallpaper_channel():
     try:
-        with open(GUMBALL_FILE, encoding="utf-8") as f:
+        with open(WALLPAPER_FILE, encoding="utf-8") as f:
             return int(f.read() or 0)
     except (FileNotFoundError, ValueError):
         return 0
 
 
-async def fetch_gumball():
-    params = {"q": "gumball", "categories": "111", "purity": "100"}  # 100 = آمن فقط
+async def fetch_wallpaper():
+    params = {"q": "rick and morty", "categories": "111", "purity": "100"}  # 100 = آمن فقط
     url = "https://wallhaven.cc/api/v1/search"
     timeout = aiohttp.ClientTimeout(total=20)
     async with aiohttp.ClientSession(timeout=timeout) as session:
@@ -374,50 +374,50 @@ async def fetch_gumball():
 
 
 @tasks.loop(minutes=1)
-async def gumball_loop():
-    channel = bot.get_channel(gumball_channel())
+async def wallpaper_loop():
+    channel = bot.get_channel(wallpaper_channel())
     if channel is None:
         return
     try:
-        if not gumball_queue:
-            gumball_queue.extend(await fetch_gumball())
-        if not gumball_queue:
+        if not wallpaper_queue:
+            wallpaper_queue.extend(await fetch_wallpaper())
+        if not wallpaper_queue:
             print("ما في نتائج من Wallhaven")
             return
         embed = discord.Embed(color=discord.Color.blurple())
-        embed.set_image(url=gumball_queue.pop())
+        embed.set_image(url=wallpaper_queue.pop())
         await channel.send(embed=embed, silent=True)
     except Exception as error:  # ما نوقف المهمة بسبب خطأ مؤقت
         print(f"فشل إرسال الخلفية: {error!r}")
 
 
-@gumball_loop.before_loop
-async def before_gumball():
+@wallpaper_loop.before_loop
+async def before_wallpaper():
     await bot.wait_until_ready()
 
 
-def gumball_embed():
-    channel_id = gumball_channel()
+def wallpaper_embed():
+    channel_id = wallpaper_channel()
     status = f"{ico('on')} مشغل في <#{channel_id}>" if channel_id else f"{ico('off')} متوقف"
     return discord.Embed(
-        title="خلفيات غامبول",
+        title="خلفيات Rick and Morty",
         description=f"صورة كل دقيقة.\nالحالة: {status}",
         color=discord.Color.blurple(),
     )
 
 
-class GumballView(ZoomView):
+class WallpaperView(ZoomView):
     async def set_state(self, interaction, state):
         channel_id = str(interaction.channel_id) if state == "on" else "0"
-        with open(GUMBALL_FILE, "w", encoding="utf-8") as f:
+        with open(WALLPAPER_FILE, "w", encoding="utf-8") as f:
             f.write(channel_id)
-        await interaction.response.edit_message(embed=gumball_embed(), view=self)
+        await interaction.response.edit_message(embed=wallpaper_embed(), view=self)
 
 
-@bot.command(name="غامبول")
+@bot.command(name="خلفيات")
 @commands.has_role(ADMIN_ROLE_ID)
-async def gumball(ctx):
-    await reply(ctx, embed=gumball_embed(), view=GumballView())
+async def wallpaper(ctx):
+    await reply(ctx, embed=wallpaper_embed(), view=WallpaperView())
 
 
 token = os.getenv("DISCORD_TOKEN")
