@@ -16,6 +16,8 @@ ZOOM_SIZE = 512  # حجم الصورة بعد التكبير
 ZOOM_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "zoom.txt")
 EMOJI_RE = re.compile(r"<(a?):(\w+):(\d+)>")
 MENU_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "menu.png")
+E = {}  # الإيموجيات المخصصة
+EMOJI_NAMES = ("yes", "no", "trash", "edit", "on", "off")
 TYPES = {"افتار": "avatar", "أفتار": "avatar", "بنر": "banner"}
 
 intents = discord.Intents.default()
@@ -43,6 +45,26 @@ bot = commands.Bot(
 )
 
 
+def ico(name):
+    return str(E.get(name, ""))
+
+
+@bot.event
+async def setup_hook():
+    # يرفع الإيموجيات على تطبيق البوت مرة وحدة، وبعدها يستخدمها مباشرة
+    try:
+        existing = {x.name: x for x in await bot.fetch_application_emojis()}
+        base = os.path.dirname(os.path.abspath(__file__))
+        for name in EMOJI_NAMES:
+            full = f"neon_{name}"
+            if full not in existing:
+                with open(os.path.join(base, "emojis", f"{full}.png"), "rb") as f:
+                    existing[full] = await bot.create_application_emoji(name=full, image=f.read())
+            E[name] = existing[full]
+    except (discord.HTTPException, OSError) as error:
+        print(f"تعذر تحميل الإيموجيات: {error}")
+
+
 async def reply(ctx, text=None, **kwargs):
     # رد صامت: بدون منشن وبدون إشعار
     return await ctx.reply(text, mention_author=False, silent=True, **kwargs)
@@ -58,10 +80,10 @@ async def on_command_error(ctx, error):
     if isinstance(error, commands.CommandNotFound):
         return
     if isinstance(error, commands.MissingRole):
-        await reply(ctx, "❌ هذا الأمر لرتبة الأدمن فقط.")
+        await reply(ctx, f"{ico('no')} هذا الأمر لرتبة الأدمن فقط.")
         return
     if isinstance(error, commands.NoPrivateMessage):
-        await reply(ctx, "❌ استخدم الأمر داخل السيرفر.")
+        await reply(ctx, f"{ico('no')} استخدم الأمر داخل السيرفر.")
         return
     raise error
 
@@ -81,20 +103,20 @@ async def change(ctx, kind: str = None):
 
     image = ctx.message.attachments[0]
     if image.content_type not in ALLOWED:
-        await reply(ctx, "❌ الصيغ المقبولة: PNG أو JPG أو GIF.")
+        await reply(ctx, f"{ico('no')} الصيغ المقبولة: PNG أو JPG أو GIF.")
         return
     if image.size > MAX_SIZE:
-        await reply(ctx, "❌ حجم الصورة أكبر من 8 ميجا.")
+        await reply(ctx, f"{ico('no')} حجم الصورة أكبر من 8 ميجا.")
         return
 
     try:
         data = await image.read()
         await bot.user.edit(**{field: data})
     except (discord.HTTPException, ValueError) as e:
-        await reply(ctx, f"❌ فشل التغيير (ممكن غيّرت كثير، انتظر شوي):\n{e}")
+        await reply(ctx, f"{ico('no')} فشل التغيير (ممكن غيّرت كثير، انتظر شوي):\n{e}")
         return
 
-    await reply(ctx, f"✅ تم تغيير ال{kind}.")
+    await reply(ctx, f"{ico('yes')} تم تغيير ال{kind}.")
 
 
 async def set_note(text):
@@ -128,7 +150,7 @@ class TextModal(discord.ui.Modal):
         self.add_item(self.field)
 
     async def on_submit(self, interaction):
-        await apply(interaction, self.save, self.field.value.strip(), f"✅ تم حفظ {self.name}.")
+        await apply(interaction, self.save, self.field.value.strip(), f"{ico('yes')} تم حفظ {self.name}.")
 
 
 async def apply(interaction, save, value, success):
@@ -136,7 +158,7 @@ async def apply(interaction, save, value, success):
     try:
         await save(value)
     except (discord.HTTPException, OSError) as e:
-        await interaction.followup.send(f"❌ صار خطأ:\n{e}", ephemeral=True)
+        await interaction.followup.send(f"{ico('no')} صار خطأ:\n{e}", ephemeral=True)
         return
     await interaction.followup.send(success, ephemeral=True)
 
@@ -148,11 +170,13 @@ class EditView(discord.ui.View):
         self.max_length = max_length
         self.load = load
         self.save = save
+        self.edit_button.emoji = E.get("edit")
+        self.delete_button.emoji = E.get("trash")
 
     async def interaction_check(self, interaction):
         if any(r.id == ADMIN_ROLE_ID for r in getattr(interaction.user, "roles", [])):
             return True
-        await interaction.response.send_message("❌ لرتبة الأدمن فقط.", ephemeral=True)
+        await interaction.response.send_message(f"{ico('no')} لرتبة الأدمن فقط.", ephemeral=True)
         return False
 
     @discord.ui.button(label="كتابة / تعديل", style=discord.ButtonStyle.primary)
@@ -164,7 +188,7 @@ class EditView(discord.ui.View):
 
     @discord.ui.button(label="حذف", style=discord.ButtonStyle.danger)
     async def delete_button(self, interaction, button):
-        await apply(interaction, self.save, "", f"🗑️ تم حذف {self.name}.")
+        await apply(interaction, self.save, "", f"{ico('trash')} تم حذف {self.name}.")
 
 
 async def send_panel(ctx, name, max_length, load, save):
@@ -238,7 +262,7 @@ async def send_enlarged(message, asset, name):
             if len(result) <= limit:
                 break
         else:
-            await reply(message, "❌ الملف كبير جداً.")
+            await reply(message, f"{ico('no')} الملف كبير جداً.")
             return
         await reply(message, file=discord.File(io.BytesIO(result), f"{name}.{ext}"))
     except (discord.HTTPException, OSError, ValueError) as e:
@@ -261,16 +285,17 @@ async def zoom_listener(message):
 
     for item in message.stickers:
         if item.format == discord.StickerFormatType.lottie:
-            await reply(message, "❌ هذا النوع من الستيكرات (Lottie) ما أقدر أحوله.")
+            await reply(message, f"{ico('no')} هذا النوع من الستيكرات (Lottie) ما أقدر أحوله.")
             continue
         await send_enlarged(message, item, "sticker")
 
 
 def zoom_embed():
     on = zoom_enabled()
+    status = f"{ico('on')} مشغل" if on else f"{ico('off')} متوقف"
     return discord.Embed(
         title="تكبير الإيموجي والستيكر",
-        description=f"الحالة: {'🟢 مشغل' if on else '🔴 متوقف'}\nالروم: <#{ZOOM_CHANNEL_ID}>",
+        description=f"الحالة: {status}\nالروم: <#{ZOOM_CHANNEL_ID}>",
         color=discord.Color.green() if on else discord.Color.red(),
     )
 
@@ -278,11 +303,13 @@ def zoom_embed():
 class ZoomView(discord.ui.View):
     def __init__(self):
         super().__init__(timeout=180)
+        self.on_button.emoji = E.get("on")
+        self.off_button.emoji = E.get("off")
 
     async def interaction_check(self, interaction):
         if any(r.id == ADMIN_ROLE_ID for r in getattr(interaction.user, "roles", [])):
             return True
-        await interaction.response.send_message("❌ لرتبة الأدمن فقط.", ephemeral=True)
+        await interaction.response.send_message(f"{ico('no')} لرتبة الأدمن فقط.", ephemeral=True)
         return False
 
     async def set_state(self, interaction, state):
