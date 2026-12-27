@@ -15,6 +15,7 @@ ZOOM_CHANNEL_ID = 1584356029981007927
 ZOOM_SIZE = 512  # حجم الصورة بعد التكبير
 ZOOM_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "zoom.txt")
 EMOJI_RE = re.compile(r"<(a?):(\w+):(\d+)>")
+MENU_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "menu.png")
 TYPES = {"افتار": "avatar", "أفتار": "avatar", "بنر": "banner"}
 
 intents = discord.Intents.default()
@@ -302,6 +303,12 @@ class ZoomView(discord.ui.View):
 @commands.has_role(ADMIN_ROLE_ID)
 async def zoom(ctx):
     await reply(ctx, embed=zoom_embed(), view=ZoomView())
+
+
+@bot.command(name="اوامر", aliases=["أوامر"])
+@commands.has_role(ADMIN_ROLE_ID)
+async def commands_menu(ctx):
+    await reply(ctx, file=discord.File(MENU_FILE, "menu.png"))
 
 
 token = os.getenv("DISCORD_TOKEN")
