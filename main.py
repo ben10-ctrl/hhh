@@ -354,7 +354,7 @@ def wallpaper_channel():
 
 
 async def fetch_wallpaper():
-    params = {"q": "rick and morty evil morty", "categories": "111", "purity": "100"}  # 100 = آمن فقط
+    params = {"q": "evil morty", "categories": "111", "purity": "100"}  # 100 = آمن فقط
     url = "https://wallhaven.cc/api/v1/search"
     timeout = aiohttp.ClientTimeout(total=20)
     async with aiohttp.ClientSession(timeout=timeout) as session:
