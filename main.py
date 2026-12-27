@@ -354,7 +354,7 @@ def wallpaper_channel():
 
 
 async def fetch_wallpaper():
-    params = {"q": "evil morty", "categories": "111", "purity": "100"}  # 100 = آمن فقط
+    params = {"q": "rick and morty", "categories": "111", "purity": "100"}  # 100 = آمن فقط
     url = "https://wallhaven.cc/api/v1/search"
     timeout = aiohttp.ClientTimeout(total=20)
     async with aiohttp.ClientSession(timeout=timeout) as session:
@@ -384,8 +384,9 @@ async def wallpaper_loop():
         if not wallpaper_queue:
             print("ما في نتائج من Wallhaven")
             return
+        link = wallpaper_queue.pop()
         embed = discord.Embed(color=discord.Color.blurple())
-        embed.set_image(url=wallpaper_queue.pop())
+        embed.set_image(url=link)
         await channel.send(embed=embed, silent=True)
     except Exception as error:  # ما نوقف المهمة بسبب خطأ مؤقت
         print(f"فشل إرسال الخلفية: {error!r}")
