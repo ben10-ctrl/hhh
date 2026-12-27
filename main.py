@@ -10,7 +10,7 @@ import time
 import aiohttp
 import discord
 from discord.ext import commands
-from PIL import Image, ImageDraw, ImageFont, ImageSequence
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageSequence
 
 ADMIN_ROLE_ID = 1584356336353673236
 MAX_SIZE = 8 * 1024 * 1024  # 8 ميجا
@@ -598,10 +598,14 @@ def draw_farm(farm, hour=None):
     progress = ((hour - 6) % 12) / 12  # مكان الشمس أو القمر
     x, y = 70 + 660 * progress, 180 - 130 * math.sin(math.pi * progress)
     paste(image, "moon" if night else "sun", x - (50 if night else 65), y - (50 if night else 65))
-    for name, px, py in (("house", 8, 120), ("cow", 35, 405), ("sheep", 15, 545), ("chicken", 172, 590)):
-        paste(image, name, px, py)
+    paste(image, "house", 8, 120)
+    if night:  # الحيوانات نايمة في الحظيرة
+        paste(image, "barn", 5, 400)
+    else:
+        for name, px, py in (("cow", 35, 405), ("sheep", 15, 545), ("chicken", 172, 590)):
+            paste(image, name, px, py)
     for i in range(9):
-        x, y = 295 + (i % 3) * 165, 210 + (i // 3) * 162
+        x, y = 295 + (i % 3) * 165, 215 + (i // 3) * 158
         if i >= farm["size"]:
             paste(image, "locked", x, y)
             continue
@@ -612,10 +616,17 @@ def draw_farm(farm, hour=None):
         key, end = crop
         left = max(0, int(end - now))
         grow = 1 if not left else 0.4 + 0.45 * (1 - left / CROPS[key][2])
-        paste(image, key, x + 75 - 65 * grow, y + 75 - 55 * grow, grow)
+        if not left:  # توهج تحت المحصول الجاهز
+            glow = Image.new("RGBA", (160, 160))
+            ImageDraw.Draw(glow).ellipse((18, 50, 142, 132), fill=(255, 240, 120, 170))
+            glow = glow.filter(ImageFilter.GaussianBlur(12))
+            image.paste(glow, (x, y), glow)
+        paste(image, key, x + 80 - 65 * grow, y + 86 - 78 * grow, grow)
         draw = ImageDraw.Draw(image)
         if not left:
-            draw.rounded_rectangle((x, y, x + 150, y + 150), 18, outline=(120, 255, 170), width=6)
+            for sx, sy in ((28, 40), (135, 52), (118, 24)):  # لمعات
+                draw.line((x + sx - 8, y + sy, x + sx + 8, y + sy), fill=(255, 255, 190), width=3)
+                draw.line((x + sx, y + sy - 8, x + sx, y + sy + 8), fill=(255, 255, 190), width=3)
         else:
             label = f"{left // 3600}:{left % 3600 // 60:02}:{left % 60:02}"
             draw.rounded_rectangle((x + 25, y + 112, x + 125, y + 142), 10, fill=(20, 14, 40))
