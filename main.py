@@ -1,12 +1,20 @@
+import asyncio
+import io
 import os
+import re
 
 import discord
 from discord.ext import commands
+from PIL import Image, ImageSequence
 
 ADMIN_ROLE_ID = 1584356336353673236
 MAX_SIZE = 8 * 1024 * 1024  # 8 ميجا
 ALLOWED = ("image/png", "image/jpeg", "image/gif")
 NOTE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "note.txt")
+ZOOM_CHANNEL_ID = 1584356029981007927
+ZOOM_SIZE = 512  # حجم الصورة بعد التكبير
+ZOOM_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "zoom.txt")
+EMOJI_RE = re.compile(r"<(a?):(\w+):(\d+)>")
 TYPES = {"افتار": "avatar", "أفتار": "avatar", "بنر": "banner"}
 
 intents = discord.Intents.default()
@@ -188,6 +196,112 @@ async def bio(ctx, target: str = None):
         await reply(ctx, "الاستخدام: `..بايو بوت`")
         return
     await send_panel(ctx, "البايو", 400, get_bio, set_bio)
+
+
+def zoom_enabled():
+    try:
+        with open(ZOOM_FILE, encoding="utf-8") as f:
+            return f.read() == "on"
+    except FileNotFoundError:
+        return False
+
+
+def enlarge(data, size):
+    """يرجّع (بيانات الصورة، الامتداد). المتحرك يصير GIF والثابت PNG."""
+    image = Image.open(io.BytesIO(data))
+    scale = size / max(image.size)
+    new_size = (max(1, round(image.width * scale)), max(1, round(image.height * scale)))
+    output = io.BytesIO()
+
+    if getattr(image, "is_animated", False):
+        frames, durations = [], []
+        for frame in ImageSequence.Iterator(image):
+            frames.append(frame.convert("RGBA").resize(new_size, Image.LANCZOS))
+            durations.append(frame.info.get("duration", image.info.get("duration", 100)))
+        frames[0].save(
+            output, "GIF", save_all=True, append_images=frames[1:],
+            duration=durations, loop=0, disposal=2,
+        )
+        return output.getvalue(), "gif"
+
+    image.convert("RGBA").resize(new_size, Image.LANCZOS).save(output, "PNG")
+    return output.getvalue(), "png"
+
+
+async def send_enlarged(message, asset, name):
+    try:
+        data = await asset.read()
+        limit = message.guild.filesize_limit
+        for size in (ZOOM_SIZE, 320, 160):  # يصغّر إذا الملف أكبر من حد الرفع
+            result, ext = await asyncio.to_thread(enlarge, data, size)
+            if len(result) <= limit:
+                break
+        else:
+            await reply(message, "❌ الملف كبير جداً.")
+            return
+        await reply(message, file=discord.File(io.BytesIO(result), f"{name}.{ext}"))
+    except (discord.HTTPException, OSError, ValueError) as e:
+        print(f"فشل التكبير: {e}")
+
+
+@bot.listen("on_message")
+async def zoom_listener(message):
+    if message.author.bot or message.guild is None:
+        return
+    if message.channel.id != ZOOM_CHANNEL_ID or not zoom_enabled():
+        return
+
+    # إيموجيات السيرفرات (3 كحد أقصى بالرسالة، بدون تكرار)
+    for animated, name, emoji_id in list(dict.fromkeys(EMOJI_RE.findall(message.content)))[:3]:
+        emoji = discord.PartialEmoji.with_state(
+            bot._connection, name=name, id=int(emoji_id), animated=bool(animated)
+        )
+        await send_enlarged(message, emoji, "emoji")
+
+    for item in message.stickers:
+        if item.format == discord.StickerFormatType.lottie:
+            await reply(message, "❌ هذا النوع من الستيكرات (Lottie) ما أقدر أحوله.")
+            continue
+        await send_enlarged(message, item, "sticker")
+
+
+def zoom_embed():
+    on = zoom_enabled()
+    return discord.Embed(
+        title="تكبير الإيموجي والستيكر",
+        description=f"الحالة: {'🟢 مشغل' if on else '🔴 متوقف'}\nالروم: <#{ZOOM_CHANNEL_ID}>",
+        color=discord.Color.green() if on else discord.Color.red(),
+    )
+
+
+class ZoomView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=180)
+
+    async def interaction_check(self, interaction):
+        if any(r.id == ADMIN_ROLE_ID for r in getattr(interaction.user, "roles", [])):
+            return True
+        await interaction.response.send_message("❌ لرتبة الأدمن فقط.", ephemeral=True)
+        return False
+
+    async def set_state(self, interaction, state):
+        with open(ZOOM_FILE, "w", encoding="utf-8") as f:
+            f.write(state)
+        await interaction.response.edit_message(embed=zoom_embed(), view=self)
+
+    @discord.ui.button(label="تشغيل", style=discord.ButtonStyle.success)
+    async def on_button(self, interaction, button):
+        await self.set_state(interaction, "on")
+
+    @discord.ui.button(label="إيقاف", style=discord.ButtonStyle.danger)
+    async def off_button(self, interaction, button):
+        await self.set_state(interaction, "off")
+
+
+@bot.command(name="تكبير")
+@commands.has_role(ADMIN_ROLE_ID)
+async def zoom(ctx):
+    await reply(ctx, embed=zoom_embed(), view=ZoomView())
 
 
 token = os.getenv("DISCORD_TOKEN")
