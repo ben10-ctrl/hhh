@@ -1,6 +1,7 @@
 import asyncio
 import io
 import json
+import math
 import os
 import random
 import re
@@ -530,10 +531,10 @@ async def games_menu(ctx):
 # ===== لعبة المزرعة =====
 FARM_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "farms.json")
 CROPS = {  # الاسم، السعر، مدة النمو بالثواني، سعر البيع، اللون
-    "wheat": ("قمح", 10, 120, 18, (245, 200, 70)),
-    "carrot": ("جزر", 25, 600, 50, (255, 130, 50)),
-    "berry": ("فراولة", 60, 1800, 135, (255, 60, 110)),
-    "pumpkin": ("يقطين", 150, 7200, 360, (255, 160, 20)),
+    "wheat": ("قمح", 10, 120, 13, (245, 200, 70)),
+    "carrot": ("جزر", 25, 600, 28, (255, 130, 50)),
+    "berry": ("فراولة", 60, 1800, 63, (255, 60, 110)),
+    "pumpkin": ("يقطين", 150, 7200, 153, (255, 160, 20)),
 }
 
 
@@ -573,38 +574,55 @@ def plot_price(farm):
     return 100 * (farm["size"] - 3) ** 2
 
 
-def draw_farm(farm):
-    image = Image.new("RGB", (540, 620), (10, 8, 26))
-    draw = ImageDraw.Draw(image)
-    draw.text((30, 38), f"$ {farm['coins']}", font=ImageFont.load_default(40), fill=(255, 215, 80), anchor="lm")
+TIMEZONE_OFFSET = 3  # توقيت اللعبة: UTC+3
+
+
+FARM_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "farm")
+
+
+def paste(image, name, x, y, scale=1.0):
+    sprite = Image.open(os.path.join(FARM_DIR, f"{name}.png")).convert("RGBA")
+    if scale != 1:
+        sprite = sprite.resize((int(sprite.width * scale), int(sprite.height * scale)), Image.LANCZOS)
+    image.paste(sprite, (int(x), int(y)), sprite)
+
+
+def draw_farm(farm, hour=None):
     now = time.time()
+    if hour is None:
+        hour = (now / 3600 + TIMEZONE_OFFSET) % 24
+    night = hour < 6 or hour >= 18
+    dusk = 5 <= hour < 7 or 16.5 <= hour < 18.5
+    background = "bg_dusk" if dusk else "bg_night" if night else "bg_day"
+    image = Image.open(os.path.join(FARM_DIR, f"{background}.png")).convert("RGB")
+    progress = ((hour - 6) % 12) / 12  # مكان الشمس أو القمر
+    x, y = 70 + 660 * progress, 180 - 130 * math.sin(math.pi * progress)
+    paste(image, "moon" if night else "sun", x - (50 if night else 65), y - (50 if night else 65))
+    for name, px, py in (("house", 8, 120), ("cow", 35, 405), ("sheep", 15, 545), ("chicken", 172, 590)):
+        paste(image, name, px, py)
     for i in range(9):
-        x, y = 20 + (i % 3) * 172, 85 + (i // 3) * 176
-        cx = x + 78
-        if i >= farm["size"]:  # أرض مقفلة
-            draw.rounded_rectangle((x, y, x + 156, y + 160), 18, fill=(22, 18, 38), outline=(70, 60, 100), width=3)
-            draw.arc((cx - 20, y + 45, cx + 20, y + 95), 180, 360, fill=(120, 110, 150), width=7)
-            draw.rounded_rectangle((cx - 30, y + 70, cx + 30, y + 115), 8, fill=(120, 110, 150))
+        x, y = 295 + (i % 3) * 165, 210 + (i // 3) * 162
+        if i >= farm["size"]:
+            paste(image, "locked", x, y)
             continue
+        paste(image, "plot", x, y)
         crop = farm["plots"].get(str(i))
-        ready = bool(crop) and crop[1] <= now
-        draw.rounded_rectangle((x, y, x + 156, y + 160), 18, fill=(70, 38, 28),
-                               outline=(90, 255, 170) if ready else (190, 90, 255), width=7 if ready else 3)
-        for line in range(y + 30, y + 150, 30):
-            draw.line((x + 14, line, x + 142, line), fill=(50, 26, 20), width=8)
         if not crop:
             continue
-        color = CROPS[crop[0]][4]
-        left = max(0, int(crop[1] - now))
-        size = 34 if ready else 10 + int(18 * (1 - left / CROPS[crop[0]][2]))
-        draw.line((cx, y + 110, cx, y + 70), fill=(70, 220, 100), width=8)
-        draw.ellipse((cx - 30, y + 62, cx, y + 80), fill=(70, 220, 100))
-        draw.ellipse((cx, y + 62, cx + 30, y + 80), fill=(70, 220, 100))
-        draw.ellipse((cx - size, y + 66 - size, cx + size, y + 66 + size), fill=color)
-        if not ready:
+        key, end = crop
+        left = max(0, int(end - now))
+        grow = 1 if not left else 0.4 + 0.45 * (1 - left / CROPS[key][2])
+        paste(image, key, x + 75 - 65 * grow, y + 75 - 55 * grow, grow)
+        draw = ImageDraw.Draw(image)
+        if not left:
+            draw.rounded_rectangle((x, y, x + 150, y + 150), 18, outline=(120, 255, 170), width=6)
+        else:
             label = f"{left // 3600}:{left % 3600 // 60:02}:{left % 60:02}"
-            draw.rounded_rectangle((x + 28, y + 118, x + 128, y + 150), 10, fill=(10, 8, 26))
-            draw.text((cx, y + 134), label, font=ImageFont.load_default(22), fill="white", anchor="mm")
+            draw.rounded_rectangle((x + 25, y + 112, x + 125, y + 142), 10, fill=(20, 14, 40))
+            draw.text((x + 75, y + 127), label, font=ImageFont.load_default(21), fill="white", anchor="mm")
+    draw = ImageDraw.Draw(image)
+    draw.rounded_rectangle((14, 14, 170, 62), 16, fill=(20, 14, 40))
+    draw.text((92, 38), f"$ {farm['coins']}", font=ImageFont.load_default(30), fill=(255, 215, 80), anchor="mm")
     output = io.BytesIO()
     image.save(output, "PNG")
     output.seek(0)
