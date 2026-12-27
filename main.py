@@ -4,10 +4,9 @@ import os
 import random
 import re
 
-import aiohttp
 import discord
-from discord.ext import commands, tasks
-from PIL import Image, ImageSequence
+from discord.ext import commands
+from PIL import Image, ImageDraw, ImageFont, ImageSequence
 
 ADMIN_ROLE_ID = 1584356336353673236
 MAX_SIZE = 8 * 1024 * 1024  # 8 ميجا
@@ -19,8 +18,7 @@ ZOOM_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "zoom.txt")
 EMOJI_RE = re.compile(r"<(a?):(\w+):(\d+)>")
 MENU_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "menu.png")
 E = {}  # الإيموجيات المخصصة
-EMOJI_NAMES = ("yes", "no", "trash", "edit", "on", "off")
-WALLPAPER_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wallpapers.txt")
+EMOJI_NAMES = ("yes", "no", "trash", "edit", "on", "off", "up", "down", "left", "right")
 TYPES = {"افتار": "avatar", "أفتار": "avatar", "بنر": "banner"}
 
 intents = discord.Intents.default()
@@ -54,7 +52,6 @@ def ico(name):
 
 @bot.event
 async def setup_hook():
-    wallpaper_loop.start()
     # يرفع الإيموجيات على تطبيق البوت مرة وحدة، وبعدها يستخدمها مباشرة
     try:
         existing = {x.name: x for x in await bot.fetch_application_emojis()}
@@ -342,83 +339,158 @@ async def commands_menu(ctx):
     await reply(ctx, file=discord.File(MENU_FILE, "menu.png"))
 
 
-wallpaper_queue = []
+TILE_COLORS = [(60,45,110),(80,50,140),(110,55,170),(150,60,200),(190,70,220),(220,70,180),(255,80,130),(255,130,80),(220,180,50),(60,190,140),(40,170,220)]
 
 
-def wallpaper_channel():
-    try:
-        with open(WALLPAPER_FILE, encoding="utf-8") as f:
-            return int(f.read() or 0)
-    except (FileNotFoundError, ValueError):
-        return 0
+def slide_left(row):
+    values = [v for v in row if v]
+    result, gained, i = [], 0, 0
+    while i < len(values):
+        if i + 1 < len(values) and values[i] == values[i + 1]:
+            result.append(values[i] * 2)
+            gained += values[i] * 2
+            i += 2
+        else:
+            result.append(values[i])
+            i += 1
+    return result + [0] * (4 - len(result)), gained
 
 
-async def fetch_wallpaper():
-    params = {"q": "rick and morty", "categories": "111", "purity": "100"}  # 100 = آمن فقط
-    url = "https://wallhaven.cc/api/v1/search"
-    timeout = aiohttp.ClientTimeout(total=20)
-    async with aiohttp.ClientSession(timeout=timeout) as session:
-        async with session.get(url, params=params) as response:
-            response.raise_for_status()
-            first = await response.json()
-        pages = first["meta"]["last_page"]
-        data = first["data"]
-        if pages > 1:  # صفحة عشوائية للتنويع
-            page = random.randint(1, pages)
-            async with session.get(url, params={**params, "page": page}) as response:
-                response.raise_for_status()
-                data = (await response.json())["data"]
-    links = [item["path"] for item in data]
-    random.shuffle(links)
-    return links
+def move(board, direction):
+    vertical = direction in ("up", "down")
+    reverse = direction in ("right", "down")
+    rows = [list(r) for r in (zip(*board) if vertical else board)]
+    total = 0
+    for i, row in enumerate(rows):
+        new, gained = slide_left(row[::-1] if reverse else row)
+        rows[i] = new[::-1] if reverse else new
+        total += gained
+    if vertical:
+        rows = [list(r) for r in zip(*rows)]
+    return rows, total
 
 
-@tasks.loop(minutes=1)
-async def wallpaper_loop():
-    channel = bot.get_channel(wallpaper_channel())
-    if channel is None:
-        return
-    try:
-        if not wallpaper_queue:
-            wallpaper_queue.extend(await fetch_wallpaper())
-        if not wallpaper_queue:
-            print("ما في نتائج من Wallhaven")
+def add_tile(board):
+    empty = [(r, c) for r in range(4) for c in range(4) if not board[r][c]]
+    if empty:
+        r, c = random.choice(empty)
+        board[r][c] = 4 if random.random() < 0.1 else 2
+
+
+def can_move(board):
+    return any(move(board, d)[0] != board for d in ("up", "down", "left", "right"))
+
+
+def draw_board(board, score):
+    image = Image.new("RGB", (500, 580), (10, 8, 26))
+    draw = ImageDraw.Draw(image)
+    draw.text((30, 48), "2048", font=ImageFont.load_default(56), fill=(230, 170, 255), anchor="lm")
+    draw.text((470, 48), f"SCORE {score}", font=ImageFont.load_default(30), fill=(120, 230, 255), anchor="rm")
+    draw.rounded_rectangle((15, 95, 485, 565), 24, fill=(20, 14, 45), outline=(190, 90, 255), width=4)
+    for r in range(4):
+        for c in range(4):
+            x, y = 29 + c * 113, 109 + r * 113
+            value = board[r][c]
+            color = TILE_COLORS[min(value.bit_length() - 2, len(TILE_COLORS) - 1)] if value else (32, 24, 64)
+            draw.rounded_rectangle((x, y, x + 103, y + 103), 16, fill=color)
+            if value:
+                size = 50 if value < 100 else 40 if value < 1000 else 32
+                draw.text((x + 52, y + 52), str(value), font=ImageFont.load_default(size), fill="white", anchor="mm")
+    output = io.BytesIO()
+    image.save(output, "PNG")
+    output.seek(0)
+    return discord.File(output, "2048.png")
+
+
+class Game2048(discord.ui.View):
+    def __init__(self, player_id):
+        super().__init__(timeout=600)
+        self.player_id = player_id
+        self.board = [[0] * 4 for _ in range(4)]
+        self.score = 0
+        self.message = None
+        add_tile(self.board)
+        add_tile(self.board)
+        for button, name, text in (
+            (self.up, "up", "فوق"), (self.down, "down", "تحت"), (self.left, "left", "يسار"),
+            (self.right, "right", "يمين"), (self.stop_game, "off", "إنهاء"),
+        ):
+            button.emoji = E.get(name)
+            button.label = None if name in E else text
+
+    async def interaction_check(self, interaction):
+        if interaction.user.id == self.player_id:
+            return True
+        await interaction.response.send_message("هذي مو لعبتك، اكتب `..2048`", ephemeral=True)
+        return False
+
+    async def update(self, interaction, note=""):
+        await interaction.response.edit_message(
+            content=note or None, attachments=[draw_board(self.board, self.score)], view=self
+        )
+
+    async def play(self, interaction, direction):
+        board, gained = move(self.board, direction)
+        if board == self.board:
+            await interaction.response.defer()
             return
-        link = wallpaper_queue.pop()
-        embed = discord.Embed(color=discord.Color.blurple())
-        embed.set_image(url=link)
-        await channel.send(embed=embed, silent=True)
-    except Exception as error:  # ما نوقف المهمة بسبب خطأ مؤقت
-        print(f"فشل إرسال الخلفية: {error!r}")
+        reached = max(map(max, self.board)) < 2048 <= max(map(max, board))
+        self.board = board
+        self.score += gained
+        add_tile(self.board)
+        note = f"{ico('yes')} وصلت 2048!" if reached else ""
+        if not can_move(self.board):
+            note = f"{ico('no')} انتهت اللعبة! نقاطك: {self.score}"
+            self.finish()
+        await self.update(interaction, note)
+
+    def finish(self):
+        for item in self.children:
+            item.disabled = True
+        self.stop()
+
+    async def on_timeout(self):
+        self.finish()
+        if self.message:
+            try:
+                await self.message.edit(view=self)
+            except discord.HTTPException:
+                pass
+
+    @discord.ui.button(label="\u200b", disabled=True, row=0)
+    async def gap1(self, interaction, button):
+        pass
+
+    @discord.ui.button(style=discord.ButtonStyle.primary, label="فوق", row=0)
+    async def up(self, interaction, button):
+        await self.play(interaction, "up")
+
+    @discord.ui.button(label="\u200b", disabled=True, row=0)
+    async def gap2(self, interaction, button):
+        pass
+
+    @discord.ui.button(style=discord.ButtonStyle.primary, label="يسار", row=1)
+    async def left(self, interaction, button):
+        await self.play(interaction, "left")
+
+    @discord.ui.button(style=discord.ButtonStyle.primary, label="تحت", row=1)
+    async def down(self, interaction, button):
+        await self.play(interaction, "down")
+
+    @discord.ui.button(style=discord.ButtonStyle.primary, label="يمين", row=1)
+    async def right(self, interaction, button):
+        await self.play(interaction, "right")
+
+    @discord.ui.button(style=discord.ButtonStyle.danger, label="إنهاء", row=2)
+    async def stop_game(self, interaction, button):
+        self.finish()
+        await self.update(interaction, f"انتهت اللعبة. نقاطك: {self.score}")
 
 
-@wallpaper_loop.before_loop
-async def before_wallpaper():
-    await bot.wait_until_ready()
-
-
-def wallpaper_embed():
-    channel_id = wallpaper_channel()
-    status = f"{ico('on')} مشغل في <#{channel_id}>" if channel_id else f"{ico('off')} متوقف"
-    return discord.Embed(
-        title="خلفيات Rick and Morty",
-        description=f"صورة كل دقيقة.\nالحالة: {status}",
-        color=discord.Color.blurple(),
-    )
-
-
-class WallpaperView(ZoomView):
-    async def set_state(self, interaction, state):
-        channel_id = str(interaction.channel_id) if state == "on" else "0"
-        with open(WALLPAPER_FILE, "w", encoding="utf-8") as f:
-            f.write(channel_id)
-        await interaction.response.edit_message(embed=wallpaper_embed(), view=self)
-
-
-@bot.command(name="خلفيات")
-@commands.has_role(ADMIN_ROLE_ID)
-async def wallpaper(ctx):
-    await reply(ctx, embed=wallpaper_embed(), view=WallpaperView())
+@bot.command(name="2048")
+async def play_2048(ctx):
+    view = Game2048(ctx.author.id)
+    view.message = await reply(ctx, file=draw_board(view.board, view.score), view=view)
 
 
 token = os.getenv("DISCORD_TOKEN")
