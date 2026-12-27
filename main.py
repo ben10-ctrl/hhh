@@ -1,10 +1,12 @@
 import asyncio
 import io
 import os
+import random
 import re
 
+import aiohttp
 import discord
-from discord.ext import commands
+from discord.ext import commands, tasks
 from PIL import Image, ImageSequence
 
 ADMIN_ROLE_ID = 1584356336353673236
@@ -18,6 +20,7 @@ EMOJI_RE = re.compile(r"<(a?):(\w+):(\d+)>")
 MENU_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "menu.png")
 E = {}  # الإيموجيات المخصصة
 EMOJI_NAMES = ("yes", "no", "trash", "edit", "on", "off")
+GUMBALL_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gumball.txt")
 TYPES = {"افتار": "avatar", "أفتار": "avatar", "بنر": "banner"}
 
 intents = discord.Intents.default()
@@ -51,6 +54,7 @@ def ico(name):
 
 @bot.event
 async def setup_hook():
+    gumball_loop.start()
     # يرفع الإيموجيات على تطبيق البوت مرة وحدة، وبعدها يستخدمها مباشرة
     try:
         existing = {x.name: x for x in await bot.fetch_application_emojis()}
@@ -336,6 +340,84 @@ async def zoom(ctx):
 @commands.has_role(ADMIN_ROLE_ID)
 async def commands_menu(ctx):
     await reply(ctx, file=discord.File(MENU_FILE, "menu.png"))
+
+
+gumball_queue = []
+
+
+def gumball_channel():
+    try:
+        with open(GUMBALL_FILE, encoding="utf-8") as f:
+            return int(f.read() or 0)
+    except (FileNotFoundError, ValueError):
+        return 0
+
+
+async def fetch_gumball():
+    params = {"q": "gumball", "categories": "111", "purity": "100"}  # 100 = آمن فقط
+    url = "https://wallhaven.cc/api/v1/search"
+    timeout = aiohttp.ClientTimeout(total=20)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        async with session.get(url, params=params) as response:
+            response.raise_for_status()
+            first = await response.json()
+        pages = first["meta"]["last_page"]
+        data = first["data"]
+        if pages > 1:  # صفحة عشوائية للتنويع
+            page = random.randint(1, pages)
+            async with session.get(url, params={**params, "page": page}) as response:
+                response.raise_for_status()
+                data = (await response.json())["data"]
+    links = [item["path"] for item in data]
+    random.shuffle(links)
+    return links
+
+
+@tasks.loop(minutes=1)
+async def gumball_loop():
+    channel = bot.get_channel(gumball_channel())
+    if channel is None:
+        return
+    try:
+        if not gumball_queue:
+            gumball_queue.extend(await fetch_gumball())
+        if not gumball_queue:
+            print("ما في نتائج من Wallhaven")
+            return
+        embed = discord.Embed(color=discord.Color.blurple())
+        embed.set_image(url=gumball_queue.pop())
+        await channel.send(embed=embed, silent=True)
+    except Exception as error:  # ما نوقف المهمة بسبب خطأ مؤقت
+        print(f"فشل إرسال الخلفية: {error!r}")
+
+
+@gumball_loop.before_loop
+async def before_gumball():
+    await bot.wait_until_ready()
+
+
+def gumball_embed():
+    channel_id = gumball_channel()
+    status = f"{ico('on')} مشغل في <#{channel_id}>" if channel_id else f"{ico('off')} متوقف"
+    return discord.Embed(
+        title="خلفيات غامبول",
+        description=f"صورة كل دقيقة.\nالحالة: {status}",
+        color=discord.Color.blurple(),
+    )
+
+
+class GumballView(ZoomView):
+    async def set_state(self, interaction, state):
+        channel_id = str(interaction.channel_id) if state == "on" else "0"
+        with open(GUMBALL_FILE, "w", encoding="utf-8") as f:
+            f.write(channel_id)
+        await interaction.response.edit_message(embed=gumball_embed(), view=self)
+
+
+@bot.command(name="غامبول")
+@commands.has_role(ADMIN_ROLE_ID)
+async def gumball(ctx):
+    await reply(ctx, embed=gumball_embed(), view=GumballView())
 
 
 token = os.getenv("DISCORD_TOKEN")
