@@ -729,6 +729,182 @@ async def maze_game(ctx):
         raise
 
 
+# ===== مصنع الأنابيب =====
+PIPE_SIZE = 7
+SIDES = "URDL"
+SIDE_STEP = {"U": (0, -1), "R": (1, 0), "D": (0, 1), "L": (-1, 0)}
+
+
+def rotate(pipe, turns=1):
+    return frozenset(SIDES[(SIDES.index(c) + turns) % 4] for c in pipe)
+
+
+def pipe_path(min_length=24):
+    """طريق طويل ملتوي من العمود الأيسر إلى الأيمن."""
+    while True:
+        path = [(0, random.randrange(PIPE_SIZE))]
+        while True:
+            x, y = path[-1]
+            if x == PIPE_SIZE - 1 and len(path) >= min_length:
+                return path
+            options = [(x + dx, y + dy) for dx, dy in SIDE_STEP.values()
+                       if 0 <= x + dx < PIPE_SIZE and 0 <= y + dy < PIPE_SIZE
+                       and (x + dx, y + dy) not in path]
+            if not options:
+                break
+            path.append(random.choice(options))
+
+
+class PipeView(discord.ui.View):
+    def __init__(self, player_id):
+        super().__init__(timeout=900)
+        self.player_id = player_id
+        self.message = None
+        path = pipe_path()
+        self.start_y, self.end_y = path[0][1], path[-1][1]
+        full = [(-1, self.start_y)] + path + [(PIPE_SIZE, self.end_y)]
+
+        def side(a, b):
+            return next(k for k, (dx, dy) in SIDE_STEP.items() if (a[0] + dx, a[1] + dy) == b)
+
+        solved = {c: frozenset((side(c, full[i]), side(c, full[i + 2]))) for i, c in enumerate(path)}
+        self.tiles = {}
+        need = 0
+        for y in range(PIPE_SIZE):
+            for x in range(PIPE_SIZE):
+                pipe = solved.get((x, y)) or frozenset(random.choice(("UD", "UR")))
+                self.tiles[x, y] = rotate(pipe, random.randrange(4))
+                if (x, y) in solved:
+                    need += next(t for t in range(4) if rotate(self.tiles[x, y], t) == solved[x, y])
+        self.moves = need + 5  # هامش خطأ صغير
+        self.cursor = (0, self.start_y)
+        for button, name, text in (
+            (self.up, "up", "فوق"), (self.down, "down", "تحت"), (self.left, "left", "يسار"),
+            (self.right, "right", "يمين"), (self.stop_game, "off", "إنهاء"),
+        ):
+            button.emoji = E.get(name)
+            button.label = None if name in E else text
+
+    def flow(self):
+        """يرجّع (المربعات اللي وصلها الماء، هل وصل للنهاية)."""
+        wet, cell, came = [], (0, self.start_y), "L"
+        while cell in self.tiles and cell not in wet and came in self.tiles[cell]:
+            wet.append(cell)
+            out = next(iter(self.tiles[cell] - {came}))
+            if cell == (PIPE_SIZE - 1, self.end_y) and out == "R":
+                return wet, True
+            dx, dy = SIDE_STEP[out]
+            cell, came = (cell[0] + dx, cell[1] + dy), SIDES[(SIDES.index(out) + 2) % 4]
+        return wet, False
+
+    def draw(self):
+        size = 76
+        width = PIPE_SIZE * size + 60
+        image = Image.new("RGB", (width, PIPE_SIZE * size + 90), (10, 8, 26))
+        draw = ImageDraw.Draw(image)
+        wet, won = self.flow()
+        draw.text((30, 34), f"MOVES {self.moves}", font=ImageFont.load_default(32), fill=(120, 230, 255), anchor="lm")
+        for (x, y), pipe in self.tiles.items():
+            left, top = 30 + x * size, 70 + y * size
+            cx, cy = left + size // 2, top + size // 2
+            draw.rounded_rectangle((left + 2, top + 2, left + size - 2, top + size - 2), 12,
+                                   fill=(28, 20, 56), outline=(80, 55, 130), width=2)
+            color = (60, 220, 255) if (x, y) in wet else (160, 135, 200)
+            for letter in pipe:
+                dx, dy = SIDE_STEP[letter]
+                draw.line((cx, cy, cx + dx * size // 2, cy + dy * size // 2), fill=color, width=20)
+            draw.ellipse((cx - 12, cy - 12, cx + 12, cy + 12), fill=color)
+        for row, left, color in ((self.start_y, 4, (60, 220, 255)),
+                                 (self.end_y, width - 28, (60, 220, 255) if won else (255, 80, 120))):
+            cy = 70 + row * size + size // 2
+            draw.rounded_rectangle((left, cy - 24, left + 24, cy + 24), 7, fill=color)
+        x, y = self.cursor
+        draw.rounded_rectangle((30 + x * size, 70 + y * size, 30 + (x + 1) * size, 70 + (y + 1) * size),
+                               14, outline=(255, 215, 60), width=5)
+        output = io.BytesIO()
+        image.save(output, "PNG")
+        output.seek(0)
+        return discord.File(output, "pipes.png")
+
+    async def interaction_check(self, interaction):
+        if interaction.user.id == self.player_id:
+            return True
+        await interaction.response.send_message("هذي مو لعبتك، اكتب `..انابيب`", ephemeral=True)
+        return False
+
+    def finish(self):
+        for item in self.children:
+            item.disabled = True
+        self.stop()
+        ACTIVE.discard((self.player_id, "pipes"))
+
+    async def update(self, interaction, note=None):
+        await interaction.response.edit_message(content=note, attachments=[self.draw()], view=self)
+
+    async def on_timeout(self):
+        self.finish()
+        if self.message:
+            try:
+                await self.message.edit(view=self)
+            except discord.HTTPException:
+                pass
+
+    async def go(self, interaction, direction):
+        dx, dy = SIDE_STEP[direction]
+        x, y = self.cursor
+        self.cursor = ((x + dx) % PIPE_SIZE, (y + dy) % PIPE_SIZE)
+        await self.update(interaction)
+
+    @discord.ui.button(style=discord.ButtonStyle.success, label="تدوير", row=0)
+    async def turn(self, interaction, button):
+        self.tiles[self.cursor] = rotate(self.tiles[self.cursor])
+        self.moves -= 1
+        note = None
+        if self.flow()[1]:
+            note = f"{ico('yes')} وصل الماء! فزت وباقي لك {self.moves} حركة."
+            self.finish()
+        elif self.moves <= 0:
+            note = f"{ico('no')} خلصت حركاتك."
+            self.finish()
+        await self.update(interaction, note)
+
+    @discord.ui.button(style=discord.ButtonStyle.primary, label="فوق", row=0)
+    async def up(self, interaction, button):
+        await self.go(interaction, "U")
+
+    @discord.ui.button(style=discord.ButtonStyle.danger, label="إنهاء", row=0)
+    async def stop_game(self, interaction, button):
+        self.finish()
+        await self.update(interaction, "انتهت اللعبة.")
+
+    @discord.ui.button(style=discord.ButtonStyle.primary, label="يسار", row=1)
+    async def left(self, interaction, button):
+        await self.go(interaction, "L")
+
+    @discord.ui.button(style=discord.ButtonStyle.primary, label="تحت", row=1)
+    async def down(self, interaction, button):
+        await self.go(interaction, "D")
+
+    @discord.ui.button(style=discord.ButtonStyle.primary, label="يمين", row=1)
+    async def right(self, interaction, button):
+        await self.go(interaction, "R")
+
+
+@bot.command(name="انابيب", aliases=["أنابيب"])
+async def pipe_game(ctx):
+    lock = (ctx.author.id, "pipes")
+    if lock in ACTIVE:
+        await reply(ctx, f"{ico('no')} عندك لعبة شغالة، كملها أو اضغط إنهاء.")
+        return
+    ACTIVE.add(lock)
+    try:
+        view = PipeView(ctx.author.id)
+        view.message = await reply(ctx, file=view.draw(), view=view)
+    except Exception:
+        ACTIVE.discard(lock)
+        raise
+
+
 token = os.getenv("DISCORD_TOKEN")
 if not token:
     raise SystemExit("المتغير DISCORD_TOKEN غير موجود")
