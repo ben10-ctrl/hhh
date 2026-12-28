@@ -1201,6 +1201,180 @@ async def box_game(ctx):
         raise
 
 
+# ===== خلط الألوان =====
+LAYERS = 4
+# 10 مراحل متأكد إنها قابلة للحل، من 4 ألوان إلى 9
+COLOR_LEVELS = [
+    ['1131', '2122', '2003', '0303', '', ''],
+    ['3124', '0243', '1130', '0240', '2143', '', ''],
+    ['4453', '0523', '0543', '1011', '3421', '5022', '', ''],
+    ['4613', '0535', '6100', '2506', '4454', '2116', '3223', '', ''],
+    ['5406', '4116', '6203', '1505', '2203', '3263', '5144', '', ''],
+    ['6043', '5714', '6212', '0523', '1416', '3700', '6377', '4525', '', ''],
+    ['5767', '4050', '2306', '4322', '0541', '3751', '1126', '6473', '', ''],
+    ['1307', '0884', '5157', '0848', '7626', '2425', '3531', '0124', '6736', '', ''],
+    ['8443', '5703', '2276', '8527', '0507', '4663', '8081', '2134', '5161', '', ''],
+    ['3577', '2035', '0431', '2564', '1315', '8462', '0287', '6817', '0648', '', ''],
+]
+LIQUIDS = [(255, 70, 90), (60, 160, 255), (80, 220, 110), (255, 205, 50), (180, 90, 255),
+           (255, 135, 40), (70, 230, 230), (255, 120, 200), (170, 175, 190)]
+
+
+def can_pour(source, target):
+    if not source or len(target) >= LAYERS:
+        return False
+    return not target or target[-1] == source[-1]
+
+
+def pour(source, target):
+    color = source[-1]
+    while source and source[-1] == color and len(target) < LAYERS:
+        target.append(source.pop())
+
+
+def sorted_all(tubes):
+    return all(not t or (len(t) == LAYERS and len(set(t)) == 1) for t in tubes)
+
+
+class TubeButton(discord.ui.Button):
+    def __init__(self, index):
+        super().__init__(label=str(index + 1), row=index // 4)
+        self.index = index
+
+    async def callback(self, interaction):
+        await self.view.choose(interaction, self.index)
+
+
+class ColorView(discord.ui.View):
+    def __init__(self, player_id, level):
+        super().__init__(timeout=1800)
+        self.player_id = player_id
+        self.message = None
+        self.load(level)
+
+    def load(self, level):
+        self.level = level
+        self.original = [[int(c) for c in tube] for tube in COLOR_LEVELS[level]]
+        for item in [i for i in self.children if isinstance(i, TubeButton)]:
+            self.remove_item(item)
+        for index in range(len(self.original)):
+            self.add_item(TubeButton(index))
+        self.reset()
+
+    def reset(self):
+        self.tubes = [list(t) for t in self.original]
+        self.selected, self.moves = None, 0
+
+    def draw(self):
+        image = Image.new("RGB", (600, 640), (10, 8, 26))
+        draw = ImageDraw.Draw(image)
+        draw.text((28, 32), f"MOVES {self.moves}", font=ImageFont.load_default(30), fill=(120, 230, 255), anchor="lm")
+        draw.text((572, 32), f"LEVEL {self.level + 1}/{len(COLOR_LEVELS)}", font=ImageFont.load_default(30),
+                  fill=(230, 170, 255), anchor="rm")
+        upper = (len(self.tubes) + 1) // 2  # عدد الأنابيب في الصف الأول
+        for i, tube in enumerate(self.tubes):
+            row, col = (0, i) if i < upper else (1, i - upper)
+            count = upper if row == 0 else len(self.tubes) - upper
+            left = (600 - (count * 96 - 36)) // 2 + col * 96
+            top = 100 + row * 270 - (20 if i == self.selected else 0)
+            outline = (255, 215, 60) if i == self.selected else (190, 90, 255)
+            draw.rounded_rectangle((left, top, left + 60, top + 200), 28, fill=(28, 20, 54))
+            for level, color in enumerate(tube):
+                bottom = top + 192 - level * 44
+                draw.rounded_rectangle((left + 7, bottom - 41, left + 53, bottom),
+                                       20 if level == 0 else 5, fill=LIQUIDS[color])
+            draw.rounded_rectangle((left, top, left + 60, top + 200), 28, outline=outline, width=4)
+            draw.text((left + 30, 328 + row * 270), str(i + 1), font=ImageFont.load_default(28),
+                      fill="white", anchor="mm")
+        output = io.BytesIO()
+        image.save(output, "PNG")
+        output.seek(0)
+        return discord.File(output, "colors.png")
+
+    async def interaction_check(self, interaction):
+        if interaction.user.id == self.player_id:
+            return True
+        await interaction.response.send_message("هذي مو لعبتك، اكتب `..الوان`", ephemeral=True)
+        return False
+
+    def finish(self):
+        for item in self.children:
+            item.disabled = True
+        self.stop()
+        ACTIVE.discard((self.player_id, "colors"))
+
+    async def update(self, interaction, note=None):
+        await interaction.response.edit_message(content=note, attachments=[self.draw()], view=self)
+
+    async def on_timeout(self):
+        self.finish()
+        if self.message:
+            try:
+                await self.message.edit(view=self)
+            except discord.HTTPException:
+                pass
+
+    async def choose(self, interaction, index):
+        note = None
+        if self.selected is None:
+            if not self.tubes[index]:
+                await interaction.response.defer()
+                return
+            self.selected = index
+        else:
+            source, self.selected = self.selected, None
+            if source != index:
+                if can_pour(self.tubes[source], self.tubes[index]):
+                    pour(self.tubes[source], self.tubes[index])
+                    self.moves += 1
+                else:
+                    note = "ما يصير: لازم نفس اللون وفيه مكان."
+        if not sorted_all(self.tubes):
+            await self.update(interaction, note)
+            return
+        following = (self.level + 1) % len(COLOR_LEVELS)
+        note = f"{ico('yes')} حليت المرحلة {self.level + 1} في {self.moves} حركة!"
+        if following == 0:
+            note += " خلصت كل المراحل."
+            self.finish()
+        else:
+            self.load(following)
+        await self.update(interaction, note)
+        try:  # يحفظ المرحلة اللي وصلها
+            await db("HSET", "bot:colors", str(self.player_id), str(following))
+        except DB_ERRORS as error:
+            print(f"فشل الحفظ: {error!r}")
+
+    @discord.ui.button(label="إعادة", row=3)
+    async def retry(self, interaction, button):
+        self.reset()
+        await self.update(interaction)
+
+    @discord.ui.button(style=discord.ButtonStyle.danger, label="إنهاء", row=3)
+    async def stop_game(self, interaction, button):
+        self.finish()
+        await self.update(interaction, "انتهت اللعبة، ومرحلتك محفوظة.")
+
+
+@bot.command(name="الوان", aliases=["ألوان"])
+async def color_game(ctx):
+    lock = (ctx.author.id, "colors")
+    if lock in ACTIVE:
+        await reply(ctx, f"{ico('no')} عندك لعبة شغالة، كملها أو اضغط إنهاء.")
+        return
+    ACTIVE.add(lock)
+    try:
+        try:
+            level = int(await db("HGET", "bot:colors", str(ctx.author.id)) or 0) % len(COLOR_LEVELS)
+        except DB_ERRORS:
+            level = 0
+        view = ColorView(ctx.author.id, level)
+        view.message = await reply(ctx, file=view.draw(), view=view)
+    except Exception:
+        ACTIVE.discard(lock)
+        raise
+
+
 token = os.getenv("DISCORD_TOKEN")
 if not token:
     raise SystemExit("المتغير DISCORD_TOKEN غير موجود")
