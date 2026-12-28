@@ -776,6 +776,7 @@ class PipeView(discord.ui.View):
                 self.tiles[x, y] = rotate(pipe, random.randrange(4))
                 if (x, y) in solved:
                     need += next(t for t in range(4) if rotate(self.tiles[x, y], t) == solved[x, y])
+        self.solution = solved
         self.moves = need + 5  # هامش خطأ صغير
         self.cursor = (0, self.start_y)
         for button, name, text in (
@@ -797,7 +798,7 @@ class PipeView(discord.ui.View):
             cell, came = (cell[0] + dx, cell[1] + dy), SIDES[(SIDES.index(out) + 2) % 4]
         return wet, False
 
-    def draw(self):
+    def draw(self, reveal=False):
         size = 76
         width = PIPE_SIZE * size + 60
         image = Image.new("RGB", (width, PIPE_SIZE * size + 90), (10, 8, 26))
@@ -805,11 +806,17 @@ class PipeView(discord.ui.View):
         wet, won = self.flow()
         draw.text((30, 34), f"MOVES {self.moves}", font=ImageFont.load_default(32), fill=(120, 230, 255), anchor="lm")
         for (x, y), pipe in self.tiles.items():
+            answer = reveal and (x, y) in self.solution
+            if answer:  # القطعة بوضعها الصحيح
+                pipe = self.solution[x, y]
             left, top = 30 + x * size, 70 + y * size
             cx, cy = left + size // 2, top + size // 2
             draw.rounded_rectangle((left + 2, top + 2, left + size - 2, top + size - 2), 12,
                                    fill=(28, 20, 56), outline=(80, 55, 130), width=2)
-            color = (60, 220, 255) if (x, y) in wet else (160, 135, 200)
+            if reveal:
+                color = (90, 255, 170) if answer else (75, 62, 100)
+            else:
+                color = (60, 220, 255) if (x, y) in wet else (160, 135, 200)
             for letter in pipe:
                 dx, dy = SIDE_STEP[letter]
                 draw.line((cx, cy, cx + dx * size // 2, cy + dy * size // 2), fill=color, width=20)
@@ -818,9 +825,10 @@ class PipeView(discord.ui.View):
                                  (self.end_y, width - 28, (60, 220, 255) if won else (255, 80, 120))):
             cy = 70 + row * size + size // 2
             draw.rounded_rectangle((left, cy - 24, left + 24, cy + 24), 7, fill=color)
-        x, y = self.cursor
-        draw.rounded_rectangle((30 + x * size, 70 + y * size, 30 + (x + 1) * size, 70 + (y + 1) * size),
-                               14, outline=(255, 215, 60), width=5)
+        if not reveal:
+            x, y = self.cursor
+            draw.rounded_rectangle((30 + x * size, 70 + y * size, 30 + (x + 1) * size, 70 + (y + 1) * size),
+                                   14, outline=(255, 215, 60), width=5)
         output = io.BytesIO()
         image.save(output, "PNG")
         output.seek(0)
@@ -838,8 +846,8 @@ class PipeView(discord.ui.View):
         self.stop()
         ACTIVE.discard((self.player_id, "pipes"))
 
-    async def update(self, interaction, note=None):
-        await interaction.response.edit_message(content=note, attachments=[self.draw()], view=self)
+    async def update(self, interaction, note=None, reveal=False):
+        await interaction.response.edit_message(content=note, attachments=[self.draw(reveal)], view=self)
 
     async def on_timeout(self):
         self.finish()
@@ -859,14 +867,14 @@ class PipeView(discord.ui.View):
     async def turn(self, interaction, button):
         self.tiles[self.cursor] = rotate(self.tiles[self.cursor])
         self.moves -= 1
-        note = None
+        note, lost = None, False
         if self.flow()[1]:
             note = f"{ico('yes')} وصل الماء! فزت وباقي لك {self.moves} حركة."
             self.finish()
         elif self.moves <= 0:
-            note = f"{ico('no')} خلصت حركاتك."
+            note, lost = f"{ico('no')} خلصت حركاتك. هذا الطريق الصحيح بالأخضر.", True
             self.finish()
-        await self.update(interaction, note)
+        await self.update(interaction, note, lost)
 
     @discord.ui.button(style=discord.ButtonStyle.primary, label="فوق", row=0)
     async def up(self, interaction, button):
@@ -875,7 +883,13 @@ class PipeView(discord.ui.View):
     @discord.ui.button(style=discord.ButtonStyle.danger, label="إنهاء", row=0)
     async def stop_game(self, interaction, button):
         self.finish()
-        await self.update(interaction, "انتهت اللعبة.")
+        await self.update(interaction, "انتهت اللعبة. هذا الطريق الصحيح بالأخضر.", True)
+
+    @discord.ui.button(label="مساعدة +10", row=2)
+    async def help_button(self, interaction, button):
+        self.moves += 10
+        button.disabled = True  # مرة وحدة في كل لعبة
+        await self.update(interaction)
 
     @discord.ui.button(style=discord.ButtonStyle.primary, label="يسار", row=1)
     async def left(self, interaction, button):
