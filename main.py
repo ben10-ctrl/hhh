@@ -919,6 +919,239 @@ async def pipe_game(ctx):
         raise
 
 
+# ===== دفع الصناديق =====
+# مراحل مولّدة ومتأكد إنها قابلة للحل (من 20 إلى 40 دفعة على الأقل)
+BOX_LEVELS = [
+    [
+        '#########',
+        '##+.    #',
+        '# # #   #',
+        '#  #.$ ##',
+        '#   ##  #',
+        '## $ $ ##',
+        '##      #',
+        '## ##   #',
+        '#########',
+    ],
+    [
+        '#########',
+        '##@##   #',
+        '#   $ $##',
+        '#  .# $ #',
+        '# # #   #',
+        '# # ##  #',
+        '# #.   .#',
+        '#   #   #',
+        '#########',
+    ],
+    [
+        '#########',
+        '#@  .   #',
+        '#   .#  #',
+        '#   #   #',
+        '##  #$###',
+        '##. # $ #',
+        '## $    #',
+        '###.$   #',
+        '#########',
+    ],
+    [
+        '#########',
+        '#   ##  #',
+        '#      ##',
+        '#.#.#  ##',
+        '#   #$###',
+        '#.  #@$ #',
+        '###.#$$ #',
+        '#       #',
+        '#########',
+    ],
+    [
+        '#########',
+        '#    ##@#',
+        '# $$  #.#',
+        '# #. # .#',
+        '#  $  # #',
+        '###  #. #',
+        '#   $   #',
+        '## #    #',
+        '#########',
+    ],
+]
+
+
+class BoxView(discord.ui.View):
+    def __init__(self, player_id, level):
+        super().__init__(timeout=1800)
+        self.player_id = player_id
+        self.message = None
+        self.load(level)
+        for button, name, text in (
+            (self.up, "up", "فوق"), (self.down, "down", "تحت"), (self.left, "left", "يسار"),
+            (self.right, "right", "يمين"), (self.stop_game, "off", "إنهاء"),
+        ):
+            button.emoji = E.get(name)
+            button.label = None if name in E else text
+
+    def load(self, level):
+        self.level, self.moves, self.history = level, 0, []
+        self.walls, self.goals, self.boxes = set(), set(), set()
+        for y, row in enumerate(BOX_LEVELS[level]):
+            for x, char in enumerate(row):
+                if char == "#":
+                    self.walls.add((x, y))
+                if char in ".*+":
+                    self.goals.add((x, y))
+                if char in "$*":
+                    self.boxes.add((x, y))
+                if char in "@+":
+                    self.player = (x, y)
+
+    def move(self, dx, dy):
+        x, y = self.player
+        target, beyond = (x + dx, y + dy), (x + 2 * dx, y + 2 * dy)
+        if target in self.walls or (target in self.boxes and (beyond in self.walls or beyond in self.boxes)):
+            return False
+        self.history.append((self.player, set(self.boxes)))
+        if target in self.boxes:
+            self.boxes.remove(target)
+            self.boxes.add(beyond)
+        self.player = target
+        self.moves += 1
+        return True
+
+    def draw(self):
+        size = 56
+        image = Image.new("RGB", (9 * size + 24, 9 * size + 70), (10, 8, 26))
+        draw = ImageDraw.Draw(image)
+        font = ImageFont.load_default(28)
+        draw.text((16, 28), f"LEVEL {self.level + 1}/{len(BOX_LEVELS)}", font=font, fill=(230, 170, 255), anchor="lm")
+        draw.text((image.width - 16, 28), f"MOVES {self.moves}", font=font, fill=(120, 230, 255), anchor="rm")
+        for y in range(9):
+            for x in range(9):
+                left, top = 12 + x * size, 56 + y * size
+                cx, cy = left + size // 2, top + size // 2
+                wall = (x, y) in self.walls
+                draw.rounded_rectangle((left + 2, top + 2, left + size - 2, top + size - 2), 9,
+                                       fill=(92, 44, 150) if wall else (28, 20, 54),
+                                       outline=(190, 90, 255) if wall else None, width=2)
+                if (x, y) in self.goals:
+                    draw.polygon([(cx, cy - 13), (cx + 13, cy), (cx, cy + 13), (cx - 13, cy)],
+                                 outline=(90, 255, 170), width=4)
+                if (x, y) in self.boxes:
+                    color = (90, 255, 170) if (x, y) in self.goals else (255, 170, 60)
+                    a, b, c, d = left + 7, top + 7, left + size - 7, top + size - 7
+                    draw.rounded_rectangle((a, b, c, d), 7, fill=(40, 26, 40), outline=color, width=5)
+                    draw.line((a + 7, b + 7, c - 7, d - 7), fill=color, width=5)
+                    draw.line((c - 7, b + 7, a + 7, d - 7), fill=color, width=5)
+                if (x, y) == self.player:
+                    draw.ellipse((cx - 18, cy - 18, cx + 18, cy + 18), fill=(120, 230, 255))
+                    for ex in (-7, 7):
+                        draw.ellipse((cx + ex - 3, cy - 7, cx + ex + 3, cy + 1), fill=(10, 8, 26))
+        output = io.BytesIO()
+        image.save(output, "PNG")
+        output.seek(0)
+        return discord.File(output, "boxes.png")
+
+    async def interaction_check(self, interaction):
+        if interaction.user.id == self.player_id:
+            return True
+        await interaction.response.send_message("هذي مو لعبتك، اكتب `..صناديق`", ephemeral=True)
+        return False
+
+    def finish(self):
+        for item in self.children:
+            item.disabled = True
+        self.stop()
+        ACTIVE.discard((self.player_id, "boxes"))
+
+    async def update(self, interaction, note=None):
+        await interaction.response.edit_message(content=note, attachments=[self.draw()], view=self)
+
+    async def on_timeout(self):
+        self.finish()
+        if self.message:
+            try:
+                await self.message.edit(view=self)
+            except discord.HTTPException:
+                pass
+
+    async def go(self, interaction, dx, dy):
+        if not self.move(dx, dy):
+            await interaction.response.defer()
+            return
+        if self.boxes != self.goals:
+            await self.update(interaction)
+            return
+        following = (self.level + 1) % len(BOX_LEVELS)
+        note = f"{ico('yes')} حليت المرحلة {self.level + 1} في {self.moves} حركة!"
+        if following == 0:
+            note += " خلصت كل المراحل."
+            self.finish()
+            await self.update(interaction, note)
+        else:
+            self.load(following)
+            await self.update(interaction, note)
+        try:  # يحفظ المرحلة اللي وصلها
+            await db("HSET", "bot:boxes", str(self.player_id), str(following))
+        except DB_ERRORS as error:
+            print(f"فشل الحفظ: {error!r}")
+
+    @discord.ui.button(label="تراجع", row=0)
+    async def undo(self, interaction, button):
+        if not self.history:
+            await interaction.response.defer()
+            return
+        self.player, self.boxes = self.history.pop()
+        self.moves -= 1
+        await self.update(interaction)
+
+    @discord.ui.button(style=discord.ButtonStyle.primary, label="فوق", row=0)
+    async def up(self, interaction, button):
+        await self.go(interaction, 0, -1)
+
+    @discord.ui.button(label="إعادة", row=0)
+    async def retry(self, interaction, button):
+        self.load(self.level)
+        await self.update(interaction)
+
+    @discord.ui.button(style=discord.ButtonStyle.primary, label="يسار", row=1)
+    async def left(self, interaction, button):
+        await self.go(interaction, -1, 0)
+
+    @discord.ui.button(style=discord.ButtonStyle.primary, label="تحت", row=1)
+    async def down(self, interaction, button):
+        await self.go(interaction, 0, 1)
+
+    @discord.ui.button(style=discord.ButtonStyle.primary, label="يمين", row=1)
+    async def right(self, interaction, button):
+        await self.go(interaction, 1, 0)
+
+    @discord.ui.button(style=discord.ButtonStyle.danger, label="إنهاء", row=2)
+    async def stop_game(self, interaction, button):
+        self.finish()
+        await self.update(interaction, "انتهت اللعبة، ومرحلتك محفوظة.")
+
+
+@bot.command(name="صناديق")
+async def box_game(ctx):
+    lock = (ctx.author.id, "boxes")
+    if lock in ACTIVE:
+        await reply(ctx, f"{ico('no')} عندك لعبة شغالة، كملها أو اضغط إنهاء.")
+        return
+    ACTIVE.add(lock)
+    try:
+        try:
+            level = int(await db("HGET", "bot:boxes", str(ctx.author.id)) or 0) % len(BOX_LEVELS)
+        except DB_ERRORS:
+            level = 0
+        view = BoxView(ctx.author.id, level)
+        view.message = await reply(ctx, file=view.draw(), view=view)
+    except Exception:
+        ACTIVE.discard(lock)
+        raise
+
+
 token = os.getenv("DISCORD_TOKEN")
 if not token:
     raise SystemExit("المتغير DISCORD_TOKEN غير موجود")
