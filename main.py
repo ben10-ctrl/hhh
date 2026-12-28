@@ -528,25 +528,36 @@ async def games_menu(ctx):
 
 
 # ===== المتاهة المظلمة =====
-MAZE_SIZE = 19
+MAZE_SIZE = 15
 STEPS = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}
 
 
-def make_maze():
-    """يرجّع مجموعة المربعات المفتوحة (كلها متصلة)."""
-    cells, stack = {(1, 1)}, [(1, 1)]
-    while stack:
-        x, y = stack[-1]
+def carve_maze():
+    """متاهة ملتوية: تتجنب الخطوط المستقيمة وتكثر من التفرعات."""
+    cells = {(1, 1)}
+    active = [((1, 1), None)]
+    while active:
+        index = -1 if random.random() < 0.7 else random.randrange(len(active))
+        (x, y), came = active[index]
         options = [(dx, dy) for dx, dy in STEPS.values()
                    if 0 < x + 2 * dx < MAZE_SIZE and 0 < y + 2 * dy < MAZE_SIZE
                    and (x + 2 * dx, y + 2 * dy) not in cells]
         if not options:
-            stack.pop()
+            active.pop(index)
             continue
-        dx, dy = random.choice(options)
+        turns = [d for d in options if d != came]
+        dx, dy = random.choice(turns if turns and random.random() < 0.85 else options)
         cells.update({(x + dx, y + dy), (x + 2 * dx, y + 2 * dy)})
-        stack.append((x + 2 * dx, y + 2 * dy))
+        active.append(((x + 2 * dx, y + 2 * dy), (dx, dy)))
     return cells
+
+
+def make_maze():
+    """يجرب عدة متاهات ويختار أعقدها (أطول طريق للحل)."""
+    def difficulty(cells):
+        return max(distances(cells, (1, 1)).values())
+
+    return max((carve_maze() for _ in range(40)), key=difficulty)
 
 
 def distances(cells, start):
@@ -575,7 +586,6 @@ class MazeView(discord.ui.View):
         self.oil = set(random.sample(free, 4))
         self.fuel = int((from_start[self.key] + from_key[self.door]) * 1.2) + 6
         self.has_key = False
-        self.seen = set()
         for button, name, text in (
             (self.up, "up", "فوق"), (self.down, "down", "تحت"),
             (self.left, "left", "يسار"), (self.right, "right", "يمين"), (self.stop_game, "off", "إنهاء"),
@@ -584,7 +594,7 @@ class MazeView(discord.ui.View):
             button.label = None if name in E else text
 
     def draw(self, reveal=False):
-        cell = 32
+        cell = 36
         image = Image.new("RGB", (MAZE_SIZE * cell, MAZE_SIZE * cell + 50), (6, 4, 14))
         draw = ImageDraw.Draw(image)
         px, py = self.player
@@ -592,18 +602,11 @@ class MazeView(discord.ui.View):
         for y in range(MAZE_SIZE):
             for x in range(MAZE_SIZE):
                 lit = reveal or (x - px) ** 2 + (y - py) ** 2 <= radius ** 2
-                if lit:
-                    self.seen.add((x, y))
-                elif (x, y) not in self.seen:
+                if not lit:  # خارج النور يختفي، حتى لو مريت فيه
                     continue
-                if (x, y) in self.cells:
-                    color = (70, 48, 92) if lit else (30, 22, 44)
-                else:
-                    color = (150, 70, 220) if lit else (58, 32, 90)
+                color = (70, 48, 92) if (x, y) in self.cells else (150, 70, 220)
                 left, top = x * cell, y * cell + 50
                 draw.rounded_rectangle((left + 1, top + 1, left + cell - 1, top + cell - 1), 7, fill=color)
-                if not lit:
-                    continue
                 cx, cy = left + cell // 2, top + cell // 2
                 if (x, y) == self.door:
                     draw.rounded_rectangle((cx - 12, cy - 15, cx + 12, cy + 17), 9,
