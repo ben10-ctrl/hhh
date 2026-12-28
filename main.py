@@ -20,6 +20,7 @@ MENU_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "menu.png")
 E = {}  # الإيموجيات المخصصة
 EMOJI_NAMES = ("yes", "no", "trash", "edit", "on", "off", "up", "down", "left", "right")
 GAMES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "games.png")
+ACTIVE = set()  # (العضو، اللعبة) للألعاب الشغالة
 TYPES = {"افتار": "avatar", "أفتار": "avatar", "بنر": "banner"}
 
 intents = discord.Intents.default()
@@ -466,6 +467,7 @@ class Game2048(discord.ui.View):
         for item in self.children:
             item.disabled = True
         self.stop()
+        ACTIVE.discard((self.player_id, "2048"))
 
     async def on_timeout(self):
         self.finish()
@@ -507,8 +509,17 @@ class Game2048(discord.ui.View):
 
 @bot.command(name="2048")
 async def play_2048(ctx):
-    view = Game2048(ctx.author.id)
-    view.message = await reply(ctx, file=draw_board(view.board, view.score), view=view)
+    lock = (ctx.author.id, "2048")
+    if lock in ACTIVE:
+        await reply(ctx, f"{ico('no')} عندك لعبة شغالة، كملها أو اضغط إنهاء.")
+        return
+    ACTIVE.add(lock)
+    try:
+        view = Game2048(ctx.author.id)
+        view.message = await reply(ctx, file=draw_board(view.board, view.score), view=view)
+    except Exception:
+        ACTIVE.discard(lock)
+        raise
 
 
 @bot.command(name="العاب", aliases=["ألعاب"])
@@ -517,7 +528,7 @@ async def games_menu(ctx):
 
 
 # ===== المتاهة المظلمة =====
-MAZE_SIZE = 13
+MAZE_SIZE = 19
 STEPS = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}
 
 
@@ -562,22 +573,22 @@ class MazeView(discord.ui.View):
         self.door = max(from_key, key=lambda c: min(from_key[c], from_start[c]))  # بعيد عن البداية والمفتاح
         free = [c for c in self.cells if c not in (self.player, self.key, self.door)]
         self.oil = set(random.sample(free, 4))
-        self.fuel = int((from_start[self.key] + from_key[self.door]) * 1.4) + 10
+        self.fuel = int((from_start[self.key] + from_key[self.door]) * 1.2) + 6
         self.has_key = False
         self.seen = set()
         for button, name, text in (
             (self.up, "up", "فوق"), (self.down, "down", "تحت"),
-            (self.left, "left", "يسار"), (self.right, "right", "يمين"),
+            (self.left, "left", "يسار"), (self.right, "right", "يمين"), (self.stop_game, "off", "إنهاء"),
         ):
             button.emoji = E.get(name)
             button.label = None if name in E else text
 
     def draw(self, reveal=False):
-        cell = 40
+        cell = 32
         image = Image.new("RGB", (MAZE_SIZE * cell, MAZE_SIZE * cell + 50), (6, 4, 14))
         draw = ImageDraw.Draw(image)
         px, py = self.player
-        radius = 2.6 if self.fuel > 10 else 1.6
+        radius = 2.2 if self.fuel > 10 else 1.5
         for y in range(MAZE_SIZE):
             for x in range(MAZE_SIZE):
                 lit = reveal or (x - px) ** 2 + (y - py) ** 2 <= radius ** 2
@@ -624,8 +635,8 @@ class MazeView(discord.ui.View):
         note = ""
         if target in self.oil:
             self.oil.remove(target)
-            self.fuel += 8
-            note = "لقيت زيت للشعلة! +8"
+            self.fuel += 6
+            note = "لقيت زيت للشعلة! +6"
         if target == self.key and not self.has_key:
             self.has_key = True
             note = "أخذت المفتاح، دور على الباب."
@@ -647,6 +658,7 @@ class MazeView(discord.ui.View):
         for item in self.children:
             item.disabled = True
         self.stop()
+        ACTIVE.discard((self.player_id, "maze"))
 
     async def play(self, interaction, direction):
         result = self.step(direction)
@@ -692,10 +704,26 @@ class MazeView(discord.ui.View):
         await self.play(interaction, "right")
 
 
+    @discord.ui.button(style=discord.ButtonStyle.danger, label="إنهاء", row=2)
+    async def stop_game(self, interaction, button):
+        self.finish()
+        await interaction.response.edit_message(
+            content="انتهت اللعبة.", attachments=[self.draw(reveal=True)], view=self)
+
+
 @bot.command(name="متاهة", aliases=["متاهه"])
 async def maze_game(ctx):
-    view = MazeView(ctx.author.id)
-    view.message = await reply(ctx, file=view.draw(), view=view)
+    lock = (ctx.author.id, "maze")
+    if lock in ACTIVE:
+        await reply(ctx, f"{ico('no')} عندك لعبة شغالة، كملها أو اضغط إنهاء.")
+        return
+    ACTIVE.add(lock)
+    try:
+        view = MazeView(ctx.author.id)
+        view.message = await reply(ctx, file=view.draw(), view=view)
+    except Exception:
+        ACTIVE.discard(lock)
+        raise
 
 
 token = os.getenv("DISCORD_TOKEN")
