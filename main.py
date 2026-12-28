@@ -920,7 +920,7 @@ async def pipe_game(ctx):
 
 
 # ===== دفع الصناديق =====
-# مراحل مولّدة ومتأكد إنها قابلة للحل (من 20 إلى 40 دفعة على الأقل)
+# مراحل مولّدة ومتأكد إنها قابلة للحل
 BOX_LEVELS = [
     [
         '#########',
@@ -977,6 +977,61 @@ BOX_LEVELS = [
         '## #    #',
         '#########',
     ],
+    [
+        '#########',
+        '####.#  #',
+        '#@$ $   #',
+        '## $ .  #',
+        '## $# # #',
+        '#    ####',
+        '# #.  # #',
+        '#  .#   #',
+        '#########',
+    ],
+    [
+        '#########',
+        '####+  ##',
+        '#  # .  #',
+        '#  # $###',
+        '#   #  ##',
+        '#.$   .##',
+        '#  $ $  #',
+        '#  # ## #',
+        '#########',
+    ],
+    [
+        '#########',
+        '#+# . $ #',
+        '#.  ### #',
+        '#   ### #',
+        '## $ #  #',
+        '##  #   #',
+        '## $$   #',
+        '#   # . #',
+        '#########',
+    ],
+    [
+        '#########',
+        '#       #',
+        '# ##$   #',
+        '###@ $ ##',
+        '# .$##$ #',
+        '#      .#',
+        '#  ###  #',
+        '#..##   #',
+        '#########',
+    ],
+    [
+        '#########',
+        '# #    ##',
+        '#  ##  ##',
+        '# $@$   #',
+        '#  # #  #',
+        '#  # # $#',
+        '##$ ##. #',
+        '## ..  .#',
+        '#########',
+    ],
 ]
 
 
@@ -994,7 +1049,7 @@ class BoxView(discord.ui.View):
             button.label = None if name in E else text
 
     def load(self, level):
-        self.level, self.moves, self.history = level, 0, []
+        self.level, self.moves = level, 0
         self.walls, self.goals, self.boxes = set(), set(), set()
         for y, row in enumerate(BOX_LEVELS[level]):
             for x, char in enumerate(row):
@@ -1012,7 +1067,6 @@ class BoxView(discord.ui.View):
         target, beyond = (x + dx, y + dy), (x + 2 * dx, y + 2 * dy)
         if target in self.walls or (target in self.boxes and (beyond in self.walls or beyond in self.boxes)):
             return False
-        self.history.append((self.player, set(self.boxes)))
         if target in self.boxes:
             self.boxes.remove(target)
             self.boxes.add(beyond)
@@ -1097,14 +1151,9 @@ class BoxView(discord.ui.View):
         except DB_ERRORS as error:
             print(f"فشل الحفظ: {error!r}")
 
-    @discord.ui.button(label="تراجع", row=0)
-    async def undo(self, interaction, button):
-        if not self.history:
-            await interaction.response.defer()
-            return
-        self.player, self.boxes = self.history.pop()
-        self.moves -= 1
-        await self.update(interaction)
+    @discord.ui.button(label="\u200b", disabled=True, row=0)
+    async def gap(self, interaction, button):
+        pass
 
     @discord.ui.button(style=discord.ButtonStyle.primary, label="فوق", row=0)
     async def up(self, interaction, button):
