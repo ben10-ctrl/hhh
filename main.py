@@ -19,7 +19,8 @@ EMOJI_RE = re.compile(r"<(a?):(\w+):(\d+)>")
 ADMIN_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "admin.png")
 MENU_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "menu.png")
 E = {}  # الإيموجيات المخصصة
-EMOJI_NAMES = ("yes", "no", "trash", "edit", "on", "off", "up", "down", "left", "right")
+EMOJI_NAMES = ("yes", "no", "trash", "edit", "on", "off", "up", "down", "left", "right",
+               "chess", "robot", "duel", "trophy", "draw", "eye")
 GAMES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "games.png")
 ACTIVE = set()  # (العضو، اللعبة) للألعاب الشغالة
 TYPES = {"افتار": "avatar", "أفتار": "avatar", "بنر": "banner"}
@@ -1413,13 +1414,13 @@ async def report_result(message, channel_id, host_id, guest_id, host_is_white):
         if over in ("w", "b"):
             if host_is_white:
                 winner = host_id if over == "w" else guest_id
-                text = f"🏆 الفائز <@{winner}> بكش مات!"
+                text = f"{ico('trophy')} الفائز <@{winner}> بكش مات!"
             else:
-                text = f"🏆 فاز {'الأبيض' if over == 'w' else 'الأسود'} بكش مات!"
+                text = f"{ico('trophy')} فاز {'الأبيض' if over == 'w' else 'الأسود'} بكش مات!"
         elif over == "draw":
-            text = "🤝 انتهت المباراة بالتعادل."
+            text = f"{ico('draw')} انتهت المباراة بالتعادل."
         elif over == "left":
-            text = "انلغت المباراة، أحد اللاعبين خرج."
+            text = f"{ico('no')} انلغت المباراة، أحد اللاعبين خرج."
         idle = 0 if running else idle + 1
         if over or idle >= 15:
             break
@@ -1428,7 +1429,7 @@ async def report_result(message, channel_id, host_id, guest_id, host_is_white):
     view.stop()
     try:
         await message.edit(
-            embed=discord.Embed(title="نتيجة الشطرنج", description=f"<@{host_id}> ضد <@{guest_id}>\n\n{text}"),
+            embed=discord.Embed(title="نتيجة الشطرنج", description=f"<@{host_id}> {ico('duel')} <@{guest_id}>\n\n{text}"),
             view=view)
     except discord.HTTPException as error:
         print(f"فشل كتابة النتيجة: {error!r}")
@@ -1444,6 +1445,7 @@ async def open_window(interaction):
 class WatchView(discord.ui.View):
     def __init__(self):
         super().__init__(timeout=3600)
+        self.watch.emoji = E.get("eye")
 
     @discord.ui.button(label="مشاهدة المباراة", style=discord.ButtonStyle.secondary)
     async def watch(self, interaction, button):
@@ -1457,6 +1459,8 @@ class ChessLobby(discord.ui.View):
         self.waiting = False
         self.message = None
         self.timer = None
+        self.solo.emoji = E.get("robot")
+        self.multi.emoji = E.get("duel")
 
     async def close(self, text):
         self.stop()
@@ -1464,7 +1468,7 @@ class ChessLobby(discord.ui.View):
             item.disabled = True
         if self.message:
             try:
-                await self.message.edit(embed=discord.Embed(title="شطرنج", description=text), view=self)
+                await self.message.edit(embed=discord.Embed(title="شطرنج", description=f"{ico('no')} {text}"), view=self)
             except discord.HTTPException:
                 pass
 
@@ -1510,14 +1514,14 @@ class ChessLobby(discord.ui.View):
             button.label = "انضم للمباراة"
             await open_window(interaction)  # تنفتح لصاحب المباراة وينتظر داخلها
             await self.message.edit(
-                embed=discord.Embed(title="شطرنج", description=f"<@{self.host_id}> ينتظر لاعب واحد (دقيقة)."), view=self)
+                embed=discord.Embed(title="شطرنج", description=f"{ico('chess')} <@{self.host_id}> ينتظر لاعب واحد (دقيقة)."), view=self)
             self.timer = asyncio.create_task(self.expire())
         elif user_id == self.host_id:
             await interaction.response.send_message("انتظر لاعب ثاني.", ephemeral=True)
         else:
             self.stop()
             await open_window(interaction)
-            embed = discord.Embed(title="شطرنج", description=f"<@{self.host_id}> ضد <@{user_id}>")
+            embed = discord.Embed(title="شطرنج", description=f"<@{self.host_id}> {ico('duel')} <@{user_id}>")
             await interaction.message.edit(embed=embed, view=WatchView())
             try:  # صاحب المباراة دخل أول، فيكون هو الأبيض
                 room = await room_request("GET", str(self.channel_id)) or {}
@@ -1532,7 +1536,7 @@ class ChessLobby(discord.ui.View):
 
 @bot.command(name="شطرنج")
 async def chess_game(ctx):
-    embed = discord.Embed(title="شطرنج", description="اختر طريقة اللعب.", color=discord.Color.blurple())
+    embed = discord.Embed(title="شطرنج", description=f"{ico('chess')} اختر طريقة اللعب.", color=discord.Color.blurple())
     view = ChessLobby(ctx.author.id)
     view.message = await reply(ctx, embed=embed, view=view)
 
