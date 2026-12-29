@@ -1395,6 +1395,45 @@ async def match_running(channel_id):
     return not room.get("over") and any(now - p.get("t", 0) < 20000 for p in room.get("players", {}).values())
 
 
+watch_tasks = set()
+
+
+async def report_result(message, channel_id, host_id, guest_id, host_is_white):
+    """يراقب المباراة، ولما تنتهي يكتب النتيجة في الإيمبد."""
+    text = "انتهت المباراة بدون نتيجة."
+    idle = 0
+    for _ in range(1800):  # ساعة كحد أقصى
+        await asyncio.sleep(2)
+        try:
+            room = await room_request("GET", str(channel_id)) or {}
+            running = await match_running(channel_id)
+        except DB_ERRORS:
+            continue
+        over = room.get("over")
+        if over in ("w", "b"):
+            if host_is_white:
+                winner = host_id if over == "w" else guest_id
+                text = f"🏆 الفائز <@{winner}> بكش مات!"
+            else:
+                text = f"🏆 فاز {'الأبيض' if over == 'w' else 'الأسود'} بكش مات!"
+        elif over == "draw":
+            text = "🤝 انتهت المباراة بالتعادل."
+        elif over == "left":
+            text = "انلغت المباراة، أحد اللاعبين خرج."
+        idle = 0 if running else idle + 1
+        if over or idle >= 15:
+            break
+    view = WatchView()
+    view.watch.disabled = True
+    view.stop()
+    try:
+        await message.edit(
+            embed=discord.Embed(title="نتيجة الشطرنج", description=f"<@{host_id}> ضد <@{guest_id}>\n\n{text}"),
+            view=view)
+    except discord.HTTPException as error:
+        print(f"فشل كتابة النتيجة: {error!r}")
+
+
 async def open_window(interaction):
     try:
         await interaction.response.launch_activity()
@@ -1480,6 +1519,15 @@ class ChessLobby(discord.ui.View):
             await open_window(interaction)
             embed = discord.Embed(title="شطرنج", description=f"<@{self.host_id}> ضد <@{user_id}>")
             await interaction.message.edit(embed=embed, view=WatchView())
+            try:  # صاحب المباراة دخل أول، فيكون هو الأبيض
+                room = await room_request("GET", str(self.channel_id)) or {}
+                host_is_white = "w" in room.get("players", {})
+            except DB_ERRORS:
+                host_is_white = False
+            task = asyncio.create_task(report_result(
+                interaction.message, self.channel_id, self.host_id, user_id, host_is_white))
+            watch_tasks.add(task)
+            task.add_done_callback(watch_tasks.discard)
 
 
 @bot.command(name="شطرنج")
