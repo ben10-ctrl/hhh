@@ -1399,16 +1399,19 @@ async def match_running(channel_id):
 watch_tasks = set()
 
 
-async def report_result(message, channel_id, host_id, guest_id, host_is_white):
+async def report_result(message, channel_id, host_id, guest_id, host_is_white, instance_id):
     """يراقب المباراة، ولما تنتهي يكتب النتيجة في الإيمبد."""
     text = "انتهت المباراة بدون نتيجة."
     started = time.monotonic()
-    idle = 0
+    presence = Presence([host_id, guest_id])
     for _ in range(1800):  # ساعة كحد أقصى
         await asyncio.sleep(2)
+        gone = presence.left(await instance_users(instance_id))
         try:
             room = await room_request("GET", str(channel_id)) or {}
-            running = await match_running(channel_id)
+            if gone and not room.get("over"):  # أحد اللاعبين ضغط Leave
+                await room_request("PUT", f"{channel_id}/over", "left")
+                room["over"] = "left"
         except DB_ERRORS:
             continue
         over = room.get("over")
@@ -1422,8 +1425,7 @@ async def report_result(message, channel_id, host_id, guest_id, host_is_white):
             text = f"{ico('draw')} انتهت المباراة بالتعادل."
         elif over == "left":
             text = f"{ico('no')} انلغت المباراة، أحد اللاعبين خرج."
-        idle = 0 if running else idle + 1
-        if over or idle >= 15:
+        if over:
             break
     view = WatchView()
     view.watch.disabled = True
@@ -1444,27 +1446,63 @@ def clock(seconds):
 solo_tasks = {}  # مباراة فردية واحدة متابعة في كل روم
 
 
-async def report_solo(message, channel_id, user_id):
-    text, ms, seen = "ما وصلت نتيجة.", 0, False
+async def instance_users(instance_id):
+    """مين داخل النشاط الحين. المصغّر للنافذة يبقى ضمنهم، واللي ضغط Leave يطلع."""
+    if not instance_id:
+        return None
+    route = discord.http.Route("GET", "/applications/{application_id}/activity-instances/{instance_id}",
+                               application_id=bot.application_id, instance_id=instance_id)
+    try:
+        data = await bot.http.request(route)
+    except discord.NotFound:
+        return set()
+    except discord.HTTPException as error:
+        print(f"تعذر فحص النشاط: {error!r}")
+        return None
+    return {int(user) for user in data["users"]}
+
+
+class Presence:
+    """يحدد إن اللاعب خرج: غاب فحصين ورا بعض."""
+
+    def __init__(self, players):
+        self.missing = {player: 0 for player in players}
+        self.seen = set()
+        self.checks = 0
+
+    def left(self, users):
+        if users is None:
+            return False
+        self.checks += 1
+        for player in self.missing:
+            if player in users:
+                self.seen.add(player)
+                self.missing[player] = 0
+            elif player in self.seen or self.checks > 15:
+                self.missing[player] += 1
+        return any(count >= 2 for count in self.missing.values())
+
+
+async def report_solo(message, channel_id, user_id, instance_id):
+    text, ms = "ما وصلت نتيجة.", 0
+    presence = Presence([user_id])
     loop = asyncio.get_running_loop()
     started = loop.time()
     while loop.time() - started < 3600:
         await asyncio.sleep(2)
+        gone = presence.left(await instance_users(instance_id))
         try:
             data = await room_request("GET", f"{channel_id}/solo")
         except DB_ERRORS:
             continue
-        if not data:
-            if not seen and loop.time() - started > 60:
-                break
-            continue
-        seen, ms = True, data.get("ms", 0)
+        data = data or {}
+        ms = data.get("ms", ms)
         result = data.get("result")
         if result:
             text = {"win": f"{ico('trophy')} فزت على البوت!", "loss": f"{ico('no')} فاز البوت بكش مات.",
                     "draw": f"{ico('draw')} تعادل."}[result]
             break
-        if time.time() * 1000 - data.get("t", 0) > 25000:
+        if gone:
             text = f"{ico('no')} خرجت قبل نهاية المباراة."
             break
     try:
@@ -1478,9 +1516,11 @@ async def report_solo(message, channel_id, user_id):
 
 async def open_window(interaction):
     try:
-        await interaction.response.launch_activity()
+        response = await interaction.response.launch_activity()
+        return getattr(response.resource, "id", None)  # رقم النشاط
     except discord.HTTPException as error:
         print(f"فشل فتح النافذة: {error!r}")
+        return None
 
 
 class WatchView(discord.ui.View):
@@ -1539,12 +1579,12 @@ class ChessLobby(discord.ui.View):
         except DB_ERRORS as error:
             print(f"فشل Firebase: {error!r}")
         self.stop()
-        await open_window(interaction)
+        instance_id = await open_window(interaction)
         await interaction.message.edit(
             embed=discord.Embed(title="شطرنج", description=f"{ico('robot')} <@{self.host_id}> يلعب ضد البوت..."), view=None)
         if channel_id in solo_tasks:
             solo_tasks[channel_id].cancel()
-        solo_tasks[channel_id] = asyncio.create_task(report_solo(interaction.message, channel_id, self.host_id))
+        solo_tasks[channel_id] = asyncio.create_task(report_solo(interaction.message, channel_id, self.host_id, instance_id))
 
     @discord.ui.button(label="دخول جماعي", style=discord.ButtonStyle.success)
     async def multi(self, interaction, button):
@@ -1575,7 +1615,7 @@ class ChessLobby(discord.ui.View):
             await interaction.response.send_message("انتظر لاعب ثاني.", ephemeral=True)
         else:
             self.stop()
-            await open_window(interaction)
+            instance_id = await open_window(interaction)
             embed = discord.Embed(title="شطرنج", description=f"<@{self.host_id}> {ico('duel')} <@{user_id}>")
             await interaction.message.edit(embed=embed, view=WatchView())
             try:  # صاحب المباراة دخل أول، فيكون هو الأبيض
@@ -1584,7 +1624,7 @@ class ChessLobby(discord.ui.View):
             except DB_ERRORS:
                 host_is_white = False
             task = asyncio.create_task(report_result(
-                interaction.message, self.channel_id, self.host_id, user_id, host_is_white))
+                interaction.message, self.channel_id, self.host_id, user_id, host_is_white, instance_id))
             watch_tasks.add(task)
             task.add_done_callback(watch_tasks.discard)
 
