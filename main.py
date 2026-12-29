@@ -1579,6 +1579,27 @@ class ChessLobby(discord.ui.View):
         super().__init__(timeout=180)
         self.host_id = host_id
         self.waiting = False
+        self.message = None
+        self.timer = None
+
+    async def close(self, text):
+        """يلغي اللوبي ويطفي الأزرار."""
+        self.stop()
+        for item in self.children:
+            item.disabled = True
+        if self.message:
+            try:
+                await self.message.edit(embed=discord.Embed(title="شطرنج", description=text), view=self)
+            except discord.HTTPException:
+                pass
+
+    async def expire(self):
+        await asyncio.sleep(60)
+        if not self.is_finished():
+            await self.close("انلغت المباراة، ما دخل أحد خلال دقيقة.")
+
+    async def on_timeout(self):
+        await self.close("انتهى وقت الاختيار.")
 
     async def busy(self, interaction, user_id):
         if (user_id, "chess") in ACTIVE:
@@ -1607,7 +1628,9 @@ class ChessLobby(discord.ui.View):
             self.remove_item(self.solo)
             button.label = "انضم للمباراة"
             await interaction.response.edit_message(
-                embed=discord.Embed(title="شطرنج", description=f"<@{self.host_id}> ينتظر لاعب واحد."), view=self)
+                embed=discord.Embed(title="شطرنج", description=f"<@{self.host_id}> ينتظر لاعب واحد (دقيقة)."), view=self)
+            self.message = interaction.message
+            self.timer = asyncio.create_task(self.expire())
         elif user_id == self.host_id:
             await interaction.response.send_message("انتظر لاعب ثاني.", ephemeral=True)
         elif not await self.busy(interaction, user_id) and not await self.busy(interaction, self.host_id):
@@ -1618,7 +1641,8 @@ class ChessLobby(discord.ui.View):
 @bot.command(name="شطرنج")
 async def chess_game(ctx):
     embed = discord.Embed(title="شطرنج", description="اختر طريقة اللعب.", color=discord.Color.blurple())
-    await reply(ctx, embed=embed, view=ChessLobby(ctx.author.id))
+    view = ChessLobby(ctx.author.id)
+    view.message = await reply(ctx, embed=embed, view=view)
 
 
 token = os.getenv("DISCORD_TOKEN")
