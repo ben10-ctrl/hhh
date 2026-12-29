@@ -8,7 +8,7 @@ import time
 import aiohttp
 import discord
 from discord.ext import commands
-from PIL import Image, ImageDraw, ImageFont, ImageSequence
+from PIL import features, Image, ImageDraw, ImageFont, ImageSequence
 
 ADMIN_ROLE_IDS = (1584356336353673236, 1551630689626226788)
 MAX_SIZE = 8 * 1024 * 1024  # 8 ميجا
@@ -1404,6 +1404,7 @@ async def report_result(message, channel_id, host_id, guest_id, host_is_white, i
     text = "انتهت المباراة بدون نتيجة."
     started = time.monotonic()
     presence = Presence([host_id, guest_id])
+    leavers, over = [], None
     for _ in range(1800):  # ساعة كحد أقصى
         await asyncio.sleep(2)
         gone = presence.left(await instance_users(instance_id))
@@ -1412,6 +1413,7 @@ async def report_result(message, channel_id, host_id, guest_id, host_is_white, i
             if gone and not room.get("over"):  # أحد اللاعبين ضغط Leave
                 await room_request("PUT", f"{channel_id}/over", "left")
                 room["over"] = "left"
+                leavers = [player for player in presence.gone() if player in presence.seen]
         except DB_ERRORS:
             continue
         over = room.get("over")
@@ -1427,6 +1429,16 @@ async def report_result(message, channel_id, host_id, guest_id, host_is_white, i
             text = f"{ico('no')} انلغت المباراة، أحد اللاعبين خرج."
         if over:
             break
+    try:
+        if over == "draw":
+            await record_match(host_id, guest_id, 0.5)
+        elif over in ("w", "b") and host_is_white:
+            await record_match(host_id, guest_id, 1 if over == "w" else 0)
+        elif over == "left" and len(leavers) == 1:  # اللي طلع يخسر
+            await record_match(host_id, guest_id, 0 if leavers[0] == host_id else 1)
+            text = f"{ico('no')} <@{leavers[0]}> خرج بنص المباراة وانحسبت عليه خسارة."
+    except DB_ERRORS as error:
+        print(f"فشل حفظ الترتيب: {error!r}")
     view = WatchView()
     view.watch.disabled = True
     view.stop()
@@ -1480,12 +1492,16 @@ class Presence:
                 self.missing[player] = 0
             elif player in self.seen or self.checks > 15:
                 self.missing[player] += 1
-        return any(count >= 2 for count in self.missing.values())
+        return bool(self.gone())
+
+    def gone(self):
+        return [player for player, count in self.missing.items() if count >= 2]
 
 
 async def report_solo(message, channel_id, user_id, instance_id):
     text, ms = "ما وصلت نتيجة.", 0
     presence = Presence([user_id])
+    outcome, level = None, 2
     loop = asyncio.get_running_loop()
     started = loop.time()
     while loop.time() - started < 3600:
@@ -1498,13 +1514,23 @@ async def report_solo(message, channel_id, user_id, instance_id):
         data = data or {}
         ms = data.get("ms", ms)
         result = data.get("result")
+        level = data.get("level", level)
         if result:
+            outcome = result
             text = {"win": f"{ico('trophy')} فزت على البوت!", "loss": f"{ico('no')} فاز البوت بكش مات.",
                     "draw": f"{ico('draw')} تعادل."}[result]
             break
         if gone:
+            outcome = "loss" if data and user_id in presence.seen else None  # الخروج خسارة
             text = f"{ico('no')} خرجت قبل نهاية المباراة."
             break
+    if level in BOT_ELO and ms:
+        text += f"\nالخصم: بوت **{BOT_ELO[level]}**"
+    if outcome:
+        try:
+            await record_solo(user_id, outcome, level)
+        except DB_ERRORS as error:
+            print(f"فشل حفظ الترتيب: {error!r}")
     try:
         await message.edit(
             embed=discord.Embed(title="نتيجة الشطرنج",
@@ -1533,6 +1559,156 @@ class WatchView(discord.ui.View):
         await open_window(interaction)
 
 
+# ===== ترتيب الشطرنج (ELO) =====
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+MEDALS = [(255, 205, 70), (200, 215, 235), (225, 145, 90)]
+
+
+async def load_ratings():
+    """يرجّع {العضو: [النقاط، فوز، خسارة، تعادل]}."""
+    flat = await db("HGETALL", "bot:elo2") or []
+    return {int(user): [int(v) for v in value.split(",")] for user, value in zip(flat[::2], flat[1::2])}
+
+
+BOT_POINTS = {1: 3, 2: 5, 3: 8, 4: 12, 5: 16, 6: 20}  # نقاط الفوز أو الخسارة حسب البوت
+BOT_ELO = {1: 200, 2: 500, 3: 800, 4: 1100, 5: 1400, 6: 1700}
+
+
+def apply_score(player, change, score):
+    """score: ‏1 فوز، 0 خسارة، 0.5 تعادل. النقاط ما تنزل تحت الصفر."""
+    player[0] = max(0, player[0] + change)
+    player[1 if score == 1 else 2 if score == 0 else 3] += 1
+
+
+async def save_ratings(ratings):
+    fields = [item for user, value in ratings.items() for item in (str(user), ",".join(map(str, value)))]
+    await db("HSET", "bot:elo2", *fields)
+
+
+async def record_match(first, second, score):
+    ratings = await load_ratings()
+    a, b = ratings.get(first, [0, 0, 0, 0]), ratings.get(second, [0, 0, 0, 0])
+    change = round(32 * (score - 1 / (1 + 10 ** ((b[0] - a[0]) / 400))))
+    apply_score(a, change, score)
+    apply_score(b, -change, 1 - score)
+    await save_ratings({first: a, second: b})
+
+
+async def record_solo(user_id, result, level):
+    player = (await load_ratings()).get(user_id, [0, 0, 0, 0])
+    score = {"win": 1, "loss": 0, "draw": 0.5}[result]
+    points = BOT_POINTS.get(level, 10)
+    apply_score(player, points if score == 1 else -points if score == 0 else 0, score)
+    await save_ratings({user_id: player})
+
+
+async def profile(user_id):
+    """الاسم وصورة الأفتار."""
+    try:
+        user = bot.get_user(user_id) or await bot.fetch_user(user_id)
+        data = await user.display_avatar.replace(size=128, static_format="png").read()
+        return user.display_name, data
+    except discord.HTTPException:
+        return "لاعب", None
+
+
+def font(size):
+    return ImageFont.truetype(os.path.join(BASE_DIR, "Tajawal-Bold.ttf"), size)
+
+
+def paste_avatar(image, data, x, y, radius, ring):
+    size = radius * 2
+    if data:
+        avatar = Image.open(io.BytesIO(data)).convert("RGB").resize((size, size), Image.LANCZOS)
+        mask = Image.new("L", (size, size))
+        ImageDraw.Draw(mask).ellipse((0, 0, size - 1, size - 1), fill=255)
+        image.paste(avatar, (x - radius, y - radius), mask)
+    ImageDraw.Draw(image).ellipse((x - radius, y - radius, x + radius, y + radius), outline=ring, width=3)
+
+
+def draw_ranking(players, page):
+    """players: قائمة (الاسم، الأفتار، السجل) لهذي الصفحة."""
+    image = Image.open(os.path.join(BASE_DIR, "elo_bg.png")).convert("RGB")
+    draw = ImageDraw.Draw(image)
+    arabic = features.check("raqm")
+
+    def text(x, y, value, size, color="white", anchor="mm"):
+        draw.text((x, y), str(value), font=font(size), fill=color, anchor=anchor)
+
+    def record(stats):
+        return f"فوز {stats[1]} | خسارة {stats[2]}" if arabic else f"W {stats[1]} | L {stats[2]}"
+
+    podium = players[:3] if page == 0 else []
+    for index, (name, avatar, stats) in enumerate(podium):
+        x, height = [(450, 195), (200, 165), (700, 150)][index]
+        top = 480 - height
+        draw.rounded_rectangle((x - 112, top, x + 112, 480), 16, fill=(16, 34, 66), outline=MEDALS[index], width=3)
+        paste_avatar(image, avatar, x, top - 50, 42, MEDALS[index])
+        text(x, top + 30, name[:14], 26)
+        text(x, top + 72, stats[0], 34, MEDALS[index])
+        text(x, top + 115, record(stats), 19, (180, 190, 215))
+    start = 495 if page == 0 else 170
+    for n, (name, avatar, stats) in enumerate(players[len(podium):]):
+        y = start + n * (69 if page == 0 else 80)
+        draw.rounded_rectangle((50, y, 850, y + 61), 16, fill=(12, 26, 50), outline=(40, 70, 120), width=2)
+        middle = y + 31
+        text(805, middle, page * 10 + len(podium) + n + 1, 30, (130, 190, 255))
+        paste_avatar(image, avatar, 735, middle, 25, (130, 190, 255))
+        text(690, middle, name[:18], 28, anchor="rm")
+        text(140, middle, stats[0], 34, (130, 190, 255))
+        text(320, middle, record(stats), 20, (170, 180, 205))
+    output = io.BytesIO()
+    image.save(output, "PNG")
+    output.seek(0)
+    return discord.File(output, "ranking.png")
+
+
+class RankingView(discord.ui.View):
+    def __init__(self, ranking):
+        super().__init__(timeout=600)
+        self.ranking = ranking  # [(العضو، السجل)] مرتبة
+        self.page = 0
+        self.update_buttons()
+
+    def update_buttons(self):
+        self.previous.disabled = self.page == 0
+        self.next.disabled = (self.page + 1) * 10 >= len(self.ranking)
+
+    async def render(self):
+        rows = self.ranking[self.page * 10:(self.page + 1) * 10]
+        profiles = await asyncio.gather(*(profile(user) for user, _ in rows))
+        players = [(name, avatar, stats) for (name, avatar), (_, stats) in zip(profiles, rows)]
+        return await asyncio.to_thread(draw_ranking, players, self.page)
+
+    async def turn(self, interaction, step):
+        await interaction.response.defer()
+        self.page += step
+        self.update_buttons()
+        await interaction.edit_original_response(attachments=[await self.render()], view=self)
+
+    @discord.ui.button(label="السابق", style=discord.ButtonStyle.primary)
+    async def previous(self, interaction, button):
+        await self.turn(interaction, -1)
+
+    @discord.ui.button(label="التالي", style=discord.ButtonStyle.primary)
+    async def next(self, interaction, button):
+        await self.turn(interaction, 1)
+
+
+async def show_ranking(interaction):
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        ranking = sorted((await load_ratings()).items(), key=lambda item: item[1][0], reverse=True)
+        if not ranking:
+            await interaction.followup.send("ما في مباريات مسجلة لين الحين.", ephemeral=True)
+            return
+        view = RankingView(ranking)
+        await interaction.followup.send(file=await view.render(), view=view, ephemeral=True)
+    except (OSError, *DB_ERRORS, discord.HTTPException) as error:
+        print(f"فشل الترتيب: {error!r}")
+        await interaction.followup.send("تعذر عرض الترتيب.", ephemeral=True)
+
+
 class ChessLobby(discord.ui.View):
     def __init__(self, host_id):
         super().__init__(timeout=180)
@@ -1542,6 +1718,7 @@ class ChessLobby(discord.ui.View):
         self.timer = None
         self.solo.emoji = E.get("robot")
         self.multi.emoji = E.get("duel")
+        self.rank.emoji = E.get("trophy")
 
     async def close(self, text):
         self.stop()
@@ -1564,6 +1741,10 @@ class ChessLobby(discord.ui.View):
 
     async def on_timeout(self):
         await self.close("انتهى وقت الاختيار.")
+
+    @discord.ui.button(label="الترتيب", style=discord.ButtonStyle.secondary, row=1)
+    async def rank(self, interaction, button):
+        await show_ranking(interaction)
 
     @discord.ui.button(label="دخول فردي", style=discord.ButtonStyle.primary)
     async def solo(self, interaction, button):
