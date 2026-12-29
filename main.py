@@ -3,6 +3,7 @@ import io
 import os
 import random
 import re
+import time
 
 import aiohttp
 import discord
@@ -1379,35 +1380,34 @@ async def color_game(ctx):
 FIREBASE_URL = "https://chess-bot-6b40a-default-rtdb.firebaseio.com"
 
 
-async def set_room(channel_id, data):
-    timeout = aiohttp.ClientTimeout(total=2)
+async def room_request(method, path, data=None):
+    timeout = aiohttp.ClientTimeout(total=1.2)
     async with aiohttp.ClientSession(timeout=timeout) as session:
-        async with session.put(f"{FIREBASE_URL}/rooms/{channel_id}.json", json=data) as response:
+        url = f"{FIREBASE_URL}/rooms/{path}.json"
+        async with session.request(method, url, json=data) as response:
             response.raise_for_status()
+            return await response.json()
 
 
-async def open_window(interaction, data=False):
-    try:
-        if data is not False:  # يجهز غرفة جديدة أو يمسحها
-            await set_room(interaction.channel_id, data)
-    except DB_ERRORS as error:
-        print(f"فشل Firebase: {error!r}")
+async def match_running(channel_id):
+    room = await room_request("GET", str(channel_id)) or {}
+    now = time.time() * 1000
+    return not room.get("over") and any(now - p.get("t", 0) < 20000 for p in room.get("players", {}).values())
+
+
+async def open_window(interaction):
     try:
         await interaction.response.launch_activity()
     except discord.HTTPException as error:
         print(f"فشل فتح النافذة: {error!r}")
 
 
-class MatchView(discord.ui.View):
-    def __init__(self, players):
+class WatchView(discord.ui.View):
+    def __init__(self):
         super().__init__(timeout=3600)
-        self.players = players
 
-    @discord.ui.button(label="افتح المباراة", style=discord.ButtonStyle.success)
-    async def enter(self, interaction, button):
-        if interaction.user.id not in self.players:
-            await interaction.response.send_message("المباراة لغيرك.", ephemeral=True)
-            return
+    @discord.ui.button(label="مشاهدة المباراة", style=discord.ButtonStyle.secondary)
+    async def watch(self, interaction, button):
         await open_window(interaction)
 
 
@@ -1432,6 +1432,10 @@ class ChessLobby(discord.ui.View):
     async def expire(self):
         await asyncio.sleep(60)
         if not self.is_finished():
+            try:
+                await room_request("PUT", f"{self.channel_id}/over", "timeout")
+            except DB_ERRORS as error:
+                print(f"فشل Firebase: {error!r}")
             await self.close("انلغت المباراة، ما دخل أحد خلال دقيقة.")
 
     async def on_timeout(self):
@@ -1442,7 +1446,7 @@ class ChessLobby(discord.ui.View):
         if interaction.user.id != self.host_id:
             await interaction.response.send_message("اكتب `..شطرنج` عشان تلعب.", ephemeral=True)
             return
-        await open_window(interaction, None)
+        await open_window(interaction)
 
     @discord.ui.button(label="دخول جماعي", style=discord.ButtonStyle.success)
     async def multi(self, interaction, button):
@@ -1451,20 +1455,31 @@ class ChessLobby(discord.ui.View):
             if user_id != self.host_id:
                 await interaction.response.send_message("صاحب الأمر يختار أول.", ephemeral=True)
                 return
+            self.channel_id = interaction.channel_id
+            try:
+                if await match_running(self.channel_id):
+                    await interaction.response.send_message("في مباراة شغالة بهذا الروم.", ephemeral=True)
+                    return
+                await room_request("PUT", str(self.channel_id), {"open": {".sv": "timestamp"}})
+            except DB_ERRORS as error:
+                print(f"فشل Firebase: {error!r}")
+                await interaction.response.send_message("تعذر فتح المباراة، جرب مرة ثانية.", ephemeral=True)
+                return
             self.waiting = True
+            self.message = interaction.message
             self.remove_item(self.solo)
             button.label = "انضم للمباراة"
-            await interaction.response.edit_message(
+            await open_window(interaction)  # تنفتح لصاحب المباراة وينتظر داخلها
+            await self.message.edit(
                 embed=discord.Embed(title="شطرنج", description=f"<@{self.host_id}> ينتظر لاعب واحد (دقيقة)."), view=self)
-            self.message = interaction.message
             self.timer = asyncio.create_task(self.expire())
         elif user_id == self.host_id:
             await interaction.response.send_message("انتظر لاعب ثاني.", ephemeral=True)
         else:
             self.stop()
-            await open_window(interaction, {"open": {".sv": "timestamp"}})
-            embed = discord.Embed(title="شطرنج", description=f"<@{self.host_id}> ضد <@{user_id}>\nأول من يدخل يلعب بالأبيض.")
-            await interaction.message.edit(embed=embed, view=MatchView({self.host_id, user_id}))
+            await open_window(interaction)
+            embed = discord.Embed(title="شطرنج", description=f"<@{self.host_id}> ضد <@{user_id}>")
+            await interaction.message.edit(embed=embed, view=WatchView())
 
 
 @bot.command(name="شطرنج")
