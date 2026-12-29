@@ -1402,6 +1402,7 @@ watch_tasks = set()
 async def report_result(message, channel_id, host_id, guest_id, host_is_white):
     """يراقب المباراة، ولما تنتهي يكتب النتيجة في الإيمبد."""
     text = "انتهت المباراة بدون نتيجة."
+    started = time.monotonic()
     idle = 0
     for _ in range(1800):  # ساعة كحد أقصى
         await asyncio.sleep(2)
@@ -1429,8 +1430,48 @@ async def report_result(message, channel_id, host_id, guest_id, host_is_white):
     view.stop()
     try:
         await message.edit(
-            embed=discord.Embed(title="نتيجة الشطرنج", description=f"<@{host_id}> {ico('duel')} <@{guest_id}>\n\n{text}"),
+            embed=discord.Embed(title="نتيجة الشطرنج", description=f"<@{host_id}> {ico('duel')} <@{guest_id}>\n\n{text}\nالوقت: **{clock(time.monotonic() - started)}**"),
             view=view)
+    except discord.HTTPException as error:
+        print(f"فشل كتابة النتيجة: {error!r}")
+
+
+def clock(seconds):
+    minutes, seconds = divmod(int(seconds), 60)
+    return f"{minutes:02}:{seconds:02}"
+
+
+solo_tasks = {}  # مباراة فردية واحدة متابعة في كل روم
+
+
+async def report_solo(message, channel_id, user_id):
+    text, ms, seen = "ما وصلت نتيجة.", 0, False
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    while loop.time() - started < 3600:
+        await asyncio.sleep(2)
+        try:
+            data = await room_request("GET", f"{channel_id}/solo")
+        except DB_ERRORS:
+            continue
+        if not data:
+            if not seen and loop.time() - started > 60:
+                break
+            continue
+        seen, ms = True, data.get("ms", 0)
+        result = data.get("result")
+        if result:
+            text = {"win": f"{ico('trophy')} فزت على البوت!", "loss": f"{ico('no')} فاز البوت بكش مات.",
+                    "draw": f"{ico('draw')} تعادل."}[result]
+            break
+        if time.time() * 1000 - data.get("t", 0) > 25000:
+            text = f"{ico('no')} خرجت قبل نهاية المباراة."
+            break
+    try:
+        await message.edit(
+            embed=discord.Embed(title="نتيجة الشطرنج",
+                                description=f"<@{user_id}> {ico('duel')} {ico('robot')}\n\n{text}\nالوقت: **{clock(ms / 1000)}**"),
+            view=None)
     except discord.HTTPException as error:
         print(f"فشل كتابة النتيجة: {error!r}")
 
@@ -1489,7 +1530,21 @@ class ChessLobby(discord.ui.View):
         if interaction.user.id != self.host_id:
             await interaction.response.send_message("اكتب `..شطرنج` عشان تلعب.", ephemeral=True)
             return
+        channel_id = interaction.channel_id
+        try:
+            if await match_running(channel_id):
+                await interaction.response.send_message("في مباراة جماعية شغالة بهذا الروم.", ephemeral=True)
+                return
+            await room_request("PUT", str(channel_id), None)  # يمسح أي مباراة قديمة
+        except DB_ERRORS as error:
+            print(f"فشل Firebase: {error!r}")
+        self.stop()
         await open_window(interaction)
+        await interaction.message.edit(
+            embed=discord.Embed(title="شطرنج", description=f"{ico('robot')} <@{self.host_id}> يلعب ضد البوت..."), view=None)
+        if channel_id in solo_tasks:
+            solo_tasks[channel_id].cancel()
+        solo_tasks[channel_id] = asyncio.create_task(report_solo(interaction.message, channel_id, self.host_id))
 
     @discord.ui.button(label="دخول جماعي", style=discord.ButtonStyle.success)
     async def multi(self, interaction, button):
