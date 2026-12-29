@@ -1613,7 +1613,12 @@ async def profile(user_id):
 
 
 def font(size):
-    return ImageFont.truetype(os.path.join(BASE_DIR, "Tajawal-Bold.ttf"), size)
+    # يقبل الملف حتى لو اسمه تغير شوي، مثل "Tajawal-Bold (1).ttf"
+    for name in sorted(os.listdir(BASE_DIR)):
+        lower = name.lower()
+        if "tajawal" in lower and "bold" in lower and lower.endswith(".ttf"):
+            return ImageFont.truetype(os.path.join(BASE_DIR, name), size)
+    raise OSError("ملف الخط Tajawal-Bold.ttf غير موجود جنب main.py")
 
 
 def paste_avatar(image, data, x, y, radius, ring):
@@ -1706,7 +1711,7 @@ async def show_ranking(interaction):
         await interaction.followup.send(file=await view.render(), view=view, ephemeral=True)
     except (OSError, *DB_ERRORS, discord.HTTPException) as error:
         print(f"فشل الترتيب: {error!r}")
-        await interaction.followup.send("تعذر عرض الترتيب.", ephemeral=True)
+        await interaction.followup.send(f"تعذر عرض الترتيب: {error}"[:300], ephemeral=True)
 
 
 class ChessLobby(discord.ui.View):
@@ -1756,7 +1761,7 @@ class ChessLobby(discord.ui.View):
             if await match_running(channel_id):
                 await interaction.response.send_message("في مباراة جماعية شغالة بهذا الروم.", ephemeral=True)
                 return
-            await room_request("PUT", str(channel_id), None)  # يمسح أي مباراة قديمة
+            await room_request("DELETE", str(channel_id))  # يمسح أي مباراة قديمة
         except DB_ERRORS as error:
             print(f"فشل Firebase: {error!r}")
         self.stop()
