@@ -5,7 +5,6 @@ import random
 import re
 
 import aiohttp
-import chess
 import discord
 from discord.ext import commands
 from PIL import Image, ImageDraw, ImageFont, ImageSequence
@@ -1376,202 +1375,40 @@ async def color_game(ctx):
         raise
 
 
-# ===== الشطرنج =====
-PIECE_VALUES = {chess.PAWN: 100, chess.KNIGHT: 320, chess.BISHOP: 330, chess.ROOK: 500, chess.QUEEN: 900, chess.KING: 0}
-PIECE_NAMES = {chess.PAWN: "جندي", chess.KNIGHT: "حصان", chess.BISHOP: "فيل",
-               chess.ROOK: "قلعة", chess.QUEEN: "وزير", chess.KING: "ملك"}
+# ===== الشطرنج (اللعب كله داخل نافذة Activity) =====
+FIREBASE_URL = "https://chess-bot-6b40a-default-rtdb.firebaseio.com"
 
 
-def evaluate(board):
-    """تقييم من منظور صاحب الدور."""
-    score = 0
-    for square, piece in board.piece_map().items():
-        center = 14 - 4 * (abs(chess.square_file(square) - 3.5) + abs(chess.square_rank(square) - 3.5))
-        value = PIECE_VALUES[piece.piece_type] + (0 if piece.piece_type == chess.KING else center)
-        score += value if piece.color == board.turn else -value
-    return score
+async def set_room(channel_id, data):
+    timeout = aiohttp.ClientTimeout(total=2)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        async with session.put(f"{FIREBASE_URL}/rooms/{channel_id}.json", json=data) as response:
+            response.raise_for_status()
 
 
-def search(board, depth, alpha, beta):
-    if board.is_checkmate():
-        return -100000 - depth
-    if board.is_stalemate() or board.is_insufficient_material():
-        return 0
-    if depth == 0:
-        return evaluate(board)
-    for move in sorted(board.legal_moves, key=board.is_capture, reverse=True):
-        board.push(move)
-        score = -search(board, depth - 1, -beta, -alpha)
-        board.pop()
-        if score >= beta:
-            return beta
-        alpha = max(alpha, score)
-    return alpha
+async def open_window(interaction, data=False):
+    try:
+        if data is not False:  # يجهز غرفة جديدة أو يمسحها
+            await set_room(interaction.channel_id, data)
+    except DB_ERRORS as error:
+        print(f"فشل Firebase: {error!r}")
+    try:
+        await interaction.response.launch_activity()
+    except discord.HTTPException as error:
+        print(f"فشل فتح النافذة: {error!r}")
 
 
-def bot_move(board):
-    board = board.copy()
-    best, best_score = None, -10**9
-    for move in board.legal_moves:
-        board.push(move)
-        score = -search(board, 2, -10**9, 10**9) + random.random()
-        board.pop()
-        if score > best_score:
-            best, best_score = move, score
-    return best
+class MatchView(discord.ui.View):
+    def __init__(self, players):
+        super().__init__(timeout=3600)
+        self.players = players
 
-
-class PieceSelect(discord.ui.Select):
-    def __init__(self, options, placeholder, row, handler):
-        super().__init__(options=options, placeholder=placeholder, row=row)
-        self.handler = handler
-
-    async def callback(self, interaction):
-        await self.handler(interaction, int(self.values[0]))
-
-
-class ChessView(discord.ui.View):
-    def __init__(self, white_id, black_id=None):
-        super().__init__(timeout=1800)
-        self.players = {chess.WHITE: white_id, chess.BLACK: black_id}  # None = البوت
-        self.board = chess.Board()
-        self.selected = None
-        self.message = None
-        self.rebuild()
-
-    def rebuild(self):
-        for item in [i for i in self.children if isinstance(i, PieceSelect)]:
-            self.remove_item(item)
-        moves = list(self.board.legal_moves)
-        if not moves:
+    @discord.ui.button(label="افتح المباراة", style=discord.ButtonStyle.success)
+    async def enter(self, interaction, button):
+        if interaction.user.id not in self.players:
+            await interaction.response.send_message("المباراة لغيرك.", ephemeral=True)
             return
-
-        def label(square):
-            return f"{PIECE_NAMES[self.board.piece_type_at(square)]} {chess.square_name(square)}"
-
-        sources = sorted({m.from_square for m in moves})
-        self.add_item(PieceSelect(
-            [discord.SelectOption(label=label(s), value=str(s), default=s == self.selected) for s in sources],
-            "١. اختر القطعة", 0, self.pick))
-        if self.selected is not None:
-            targets = sorted({m.to_square for m in moves if m.from_square == self.selected},
-                             key=lambda t: self.board.piece_at(t) is None)[:25]
-            self.add_item(PieceSelect(
-                [discord.SelectOption(label=chess.square_name(t) + (" (أكل)" if self.board.piece_at(t) else ""),
-                                      value=str(t)) for t in targets],
-                "٢. إلى أين؟", 1, self.go))
-
-    def draw(self):
-        size = 68
-        image = Image.new("RGB", (size * 8 + 60, size * 8 + 60), (10, 8, 26))
-        draw = ImageDraw.Draw(image)
-        flip = self.players[chess.BLACK] is not None and self.board.turn == chess.BLACK
-        last = self.board.peek() if self.board.move_stack else None
-        for row in range(8):
-            for col in range(8):
-                file, rank = (7 - col, row) if flip else (col, 7 - row)
-                square = chess.square(file, rank)
-                x, y = 30 + col * size, 30 + row * size
-                color = (125, 95, 175) if (file + rank) % 2 == 0 else (200, 185, 230)
-                if last and square in (last.from_square, last.to_square):
-                    color = (220, 190, 90)
-                if square == self.selected:
-                    color = (90, 220, 160)
-                draw.rectangle((x, y, x + size - 1, y + size - 1), fill=color)
-                piece = self.board.piece_at(square)
-                if piece:
-                    fill, ink = ((250, 250, 255), (20, 14, 40)) if piece.color else ((25, 18, 45), (120, 230, 255))
-                    draw.ellipse((x + 8, y + 8, x + size - 8, y + size - 8), fill=fill, outline=ink, width=3)
-                    draw.text((x + size // 2, y + size // 2), piece.symbol().upper(),
-                              font=ImageFont.load_default(34), fill=ink, anchor="mm")
-        for i in range(8):
-            file, rank = (7 - i, i) if flip else (i, 7 - i)
-            draw.text((30 + i * size + size // 2, 45 + 8 * size), "abcdefgh"[file],
-                      font=ImageFont.load_default(20), fill="white", anchor="mm")
-            draw.text((15, 30 + i * size + size // 2), str(rank + 1),
-                      font=ImageFont.load_default(20), fill="white", anchor="mm")
-        output = io.BytesIO()
-        image.save(output, "PNG")
-        output.seek(0)
-        return discord.File(output, "chess.png")
-
-    def status(self):
-        def name(color):
-            return f"<@{self.players[color]}>" if self.players[color] else "البوت"
-
-        outcome = self.board.outcome()
-        if outcome:
-            return "انتهت بالتعادل." if outcome.winner is None else f"كش مات! الفائز {name(outcome.winner)}"
-        check = " (كش!)" if self.board.is_check() else ""
-        return f"الأبيض {name(chess.WHITE)} ضد الأسود {name(chess.BLACK)}\nالدور: {name(self.board.turn)}{check}"
-
-    async def interaction_check(self, interaction):
-        if interaction.user.id not in self.players.values():
-            await interaction.response.send_message("هذي مو لعبتك.", ephemeral=True)
-            return False
-        return True
-
-    def finish(self):
-        for item in self.children:
-            item.disabled = True
-        self.stop()
-        for user_id in self.players.values():
-            ACTIVE.discard((user_id, "chess"))
-
-    async def show(self, interaction, note=None):
-        await interaction.edit_original_response(
-            content=note or self.status(), attachments=[self.draw()], view=self)
-
-    async def pick(self, interaction, square):
-        if interaction.user.id != self.players[self.board.turn]:
-            await interaction.response.send_message("مو دورك.", ephemeral=True)
-            return
-        await interaction.response.defer()
-        self.selected = square
-        self.rebuild()
-        await self.show(interaction)
-
-    async def go(self, interaction, target):
-        if interaction.user.id != self.players[self.board.turn] or self.selected is None:
-            await interaction.response.send_message("مو دورك.", ephemeral=True)
-            return
-        await interaction.response.defer()
-        move = next((m for m in self.board.legal_moves
-                     if m.from_square == self.selected and m.to_square == target
-                     and m.promotion in (None, chess.QUEEN)), None)
-        if move is None:
-            return
-        self.board.push(move)
-        self.selected = None
-        if self.players[self.board.turn] is None and not self.board.is_game_over():
-            self.board.push(await asyncio.to_thread(bot_move, self.board))
-        self.rebuild()
-        if self.board.is_game_over():
-            self.finish()
-        await self.show(interaction)
-
-    @discord.ui.button(label="استسلام", style=discord.ButtonStyle.danger, row=2)
-    async def resign(self, interaction, button):
-        await interaction.response.defer()
-        self.finish()
-        await self.show(interaction, f"استسلم <@{interaction.user.id}>، وانتهت اللعبة.")
-
-    async def on_timeout(self):
-        self.finish()
-        if self.message:
-            try:
-                await self.message.edit(view=self)
-            except discord.HTTPException:
-                pass
-
-
-async def start_chess(interaction, white_id, black_id):
-    for user_id in (white_id, black_id):
-        if user_id:
-            ACTIVE.add((user_id, "chess"))
-    view = ChessView(white_id, black_id)
-    await interaction.response.edit_message(content=view.status(), embed=None, attachments=[view.draw()], view=view)
-    view.message = interaction.message
+        await open_window(interaction)
 
 
 class ChessLobby(discord.ui.View):
@@ -1583,7 +1420,6 @@ class ChessLobby(discord.ui.View):
         self.timer = None
 
     async def close(self, text):
-        """يلغي اللوبي ويطفي الأزرار."""
         self.stop()
         for item in self.children:
             item.disabled = True
@@ -1601,21 +1437,12 @@ class ChessLobby(discord.ui.View):
     async def on_timeout(self):
         await self.close("انتهى وقت الاختيار.")
 
-    async def busy(self, interaction, user_id):
-        if (user_id, "chess") in ACTIVE:
-            await interaction.response.send_message("عندك مباراة شغالة.", ephemeral=True)
-            return True
-        return False
-
     @discord.ui.button(label="دخول فردي", style=discord.ButtonStyle.primary)
     async def solo(self, interaction, button):
         if interaction.user.id != self.host_id:
             await interaction.response.send_message("اكتب `..شطرنج` عشان تلعب.", ephemeral=True)
-        else:  # يفتح نافذة اللعبة (Activity)
-            try:
-                await interaction.response.launch_activity()
-            except discord.HTTPException as error:
-                print(f"فشل فتح النافذة: {error!r}")
+            return
+        await open_window(interaction, None)
 
     @discord.ui.button(label="دخول جماعي", style=discord.ButtonStyle.success)
     async def multi(self, interaction, button):
@@ -1633,9 +1460,11 @@ class ChessLobby(discord.ui.View):
             self.timer = asyncio.create_task(self.expire())
         elif user_id == self.host_id:
             await interaction.response.send_message("انتظر لاعب ثاني.", ephemeral=True)
-        elif not await self.busy(interaction, user_id) and not await self.busy(interaction, self.host_id):
+        else:
             self.stop()
-            await start_chess(interaction, self.host_id, user_id)
+            await open_window(interaction, {"open": {".sv": "timestamp"}})
+            embed = discord.Embed(title="شطرنج", description=f"<@{self.host_id}> ضد <@{user_id}>\nأول من يدخل يلعب بالأبيض.")
+            await interaction.message.edit(embed=embed, view=MatchView({self.host_id, user_id}))
 
 
 @bot.command(name="شطرنج")
