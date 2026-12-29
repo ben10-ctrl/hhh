@@ -10,10 +10,10 @@ import discord
 from discord.ext import commands
 from PIL import Image, ImageDraw, ImageFont, ImageSequence
 
-ADMIN_ROLE_ID = 1584356336353673236
+ADMIN_ROLE_IDS = (1584356336353673236, 1551630689626226788)
 MAX_SIZE = 8 * 1024 * 1024  # 8 ميجا
 ALLOWED = ("image/png", "image/jpeg", "image/gif")
-ZOOM_CHANNEL_ID = 1584356029981007927
+ZOOM_CHANNEL_IDS = (1584356029981007927, 1567227483240013876)
 ZOOM_SIZE = 512  # حجم الصورة بعد التكبير
 EMOJI_RE = re.compile(r"<(a?):(\w+):(\d+)>")
 ADMIN_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "admin.png")
@@ -103,13 +103,13 @@ async def on_ready():
 async def on_command_error(ctx, error):
     if isinstance(error, commands.CommandNotFound):
         return
-    if isinstance(error, (commands.MissingRole, commands.NoPrivateMessage)):
+    if isinstance(error, (commands.MissingRole, commands.MissingAnyRole, commands.NoPrivateMessage)):
         return  # غير الأدمن: البوت ما يرد
     raise error
 
 
 @bot.command(name="تغيير")
-@commands.has_role(ADMIN_ROLE_ID)
+@commands.has_any_role(*ADMIN_ROLE_IDS)
 async def change(ctx, kind: str = None):
     field = TYPES.get(kind)
     if field is None or not ctx.message.attachments:
@@ -194,7 +194,7 @@ class EditView(discord.ui.View):
         self.delete_button.emoji = E.get("trash")
 
     async def interaction_check(self, interaction):
-        if any(r.id == ADMIN_ROLE_ID for r in getattr(interaction.user, "roles", [])):
+        if any(r.id in ADMIN_ROLE_IDS for r in getattr(interaction.user, "roles", [])):
             return True
         await interaction.response.defer()  # تجاهل بدون رد
         return False
@@ -226,7 +226,7 @@ async def get_note():
 
 
 @bot.command(name="نوت")
-@commands.has_role(ADMIN_ROLE_ID)
+@commands.has_any_role(*ADMIN_ROLE_IDS)
 async def note(ctx, target: str = None):
     if target != "بوت":
         await reply(ctx, "الاستخدام: `..نوت بوت`")
@@ -235,7 +235,7 @@ async def note(ctx, target: str = None):
 
 
 @bot.command(name="بايو")
-@commands.has_role(ADMIN_ROLE_ID)
+@commands.has_any_role(*ADMIN_ROLE_IDS)
 async def bio(ctx, target: str = None):
     if target != "بوت":
         await reply(ctx, "الاستخدام: `..بايو بوت`")
@@ -289,7 +289,7 @@ async def send_enlarged(message, asset, name):
 async def zoom_listener(message):
     if message.author.bot or message.guild is None:
         return
-    if message.channel.id != ZOOM_CHANNEL_ID or not zoom_enabled():
+    if message.channel.id not in ZOOM_CHANNEL_IDS or not zoom_enabled():
         return
 
     # إيموجيات السيرفرات (3 كحد أقصى بالرسالة، بدون تكرار)
@@ -311,7 +311,7 @@ def zoom_embed():
     status = f"{ico('on')} مشغل" if on else f"{ico('off')} متوقف"
     return discord.Embed(
         title="تكبير الإيموجي والستيكر",
-        description=f"الحالة: {status}\nالروم: <#{ZOOM_CHANNEL_ID}>",
+        description=f"الحالة: {status}\nالرومات: {' '.join(f'<#{c}>' for c in ZOOM_CHANNEL_IDS)}",
         color=discord.Color.green() if on else discord.Color.red(),
     )
 
@@ -323,7 +323,7 @@ class ZoomView(discord.ui.View):
         self.off_button.emoji = E.get("off")
 
     async def interaction_check(self, interaction):
-        if any(r.id == ADMIN_ROLE_ID for r in getattr(interaction.user, "roles", [])):
+        if any(r.id in ADMIN_ROLE_IDS for r in getattr(interaction.user, "roles", [])):
             return True
         await interaction.response.defer()  # تجاهل بدون رد
         return False
@@ -346,7 +346,7 @@ class ZoomView(discord.ui.View):
 
 
 @bot.command(name="تكبير")
-@commands.has_role(ADMIN_ROLE_ID)
+@commands.has_any_role(*ADMIN_ROLE_IDS)
 async def zoom(ctx):
     await reply(ctx, embed=zoom_embed(), view=ZoomView())
 
@@ -354,7 +354,7 @@ async def zoom(ctx):
 @bot.command(name="اوامر", aliases=["أوامر"])
 async def commands_menu(ctx, section: str = None):
     if section in ("ادارية", "إدارية", "اداريه", "إداريه"):
-        if any(r.id == ADMIN_ROLE_ID for r in getattr(ctx.author, "roles", [])):
+        if any(r.id in ADMIN_ROLE_IDS for r in getattr(ctx.author, "roles", [])):
             await reply(ctx, file=discord.File(ADMIN_FILE, "admin.png"))
         return
     await reply(ctx, file=discord.File(MENU_FILE, "menu.png"))
