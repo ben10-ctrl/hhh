@@ -1831,6 +1831,71 @@ async def chess_game(ctx):
     view.message = await reply(ctx, embed=embed, view=view)
 
 
+# ===== البلياردو =====
+class PoolLobby(discord.ui.View):
+    def __init__(self, host_id):
+        super().__init__(timeout=60)
+        self.host_id = host_id
+        self.waiting = False
+        self.message = None
+
+    async def prepare(self, interaction, room):
+        """يجهز الغرفة، ويرجّع False إذا ما قدر."""
+        try:
+            if await match_running(interaction.channel_id):
+                await interaction.response.send_message("في مباراة شغالة بهذا الروم.", ephemeral=True)
+                return False
+            await room_request("PUT", str(interaction.channel_id), room)
+            return True
+        except DB_ERRORS as error:
+            print(f"فشل Firebase: {error!r}")
+            await interaction.response.send_message("تعذر فتح اللعبة، جرب مرة ثانية.", ephemeral=True)
+            return False
+
+    @discord.ui.button(label="دخول فردي", style=discord.ButtonStyle.primary)
+    async def solo(self, interaction, button):
+        if interaction.user.id != self.host_id:
+            await interaction.response.send_message("اكتب `..بلياردو` عشان تلعب.", ephemeral=True)
+        elif await self.prepare(interaction, {"app": "pool"}):
+            await open_window(interaction)
+
+    @discord.ui.button(label="دخول جماعي", style=discord.ButtonStyle.success)
+    async def multi(self, interaction, button):
+        if not self.waiting:
+            if interaction.user.id != self.host_id:
+                await interaction.response.send_message("صاحب الأمر يختار أول.", ephemeral=True)
+            elif await self.prepare(interaction, {"app": "pool", "open": {".sv": "timestamp"}}):
+                self.waiting = True
+                self.remove_item(self.solo)
+                button.label = "انضم للمباراة"
+                await open_window(interaction)
+                await interaction.message.edit(view=self)
+        elif interaction.user.id == self.host_id:
+            await interaction.response.send_message("انتظر لاعب ثاني.", ephemeral=True)
+        else:
+            self.stop()
+            await open_window(interaction)
+            await interaction.message.edit(
+                embed=discord.Embed(title="بلياردو", description=f"<@{self.host_id}> ضد <@{interaction.user.id}>"),
+                view=None)
+
+    async def on_timeout(self):
+        for item in self.children:
+            item.disabled = True
+        if self.message:
+            try:
+                await self.message.edit(view=self)
+            except discord.HTTPException:
+                pass
+
+
+@bot.command(name="بلياردو")
+async def pool_game(ctx):
+    view = PoolLobby(ctx.author.id)
+    embed = discord.Embed(title="بلياردو", description="اختر طريقة اللعب.", color=discord.Color.green())
+    view.message = await reply(ctx, embed=embed, view=view)
+
+
 token = os.getenv("DISCORD_TOKEN")
 if not token:
     raise SystemExit("المتغير DISCORD_TOKEN غير موجود")
