@@ -1647,7 +1647,7 @@ def draw_ranking(players, page):
         draw.rounded_rectangle((x - 112, top, x + 112, 480), 16, fill=(16, 34, 66), outline=MEDALS[index], width=3)
         paste_avatar(image, avatar, x, top - 50, 42, MEDALS[index])
         text(x, top + 30, name[:14], 26)
-        text(x, top + 72, stats[0], 34, MEDALS[index])
+        text(x, top + 72, f"{stats[0]} ELO", 34, MEDALS[index])
         text(x, top + 115, record(stats), 19, (180, 190, 215))
     start = 495 if page == 0 else 170
     for n, (name, avatar, stats) in enumerate(players[len(podium):]):
@@ -1657,7 +1657,7 @@ def draw_ranking(players, page):
         text(805, middle, page * 10 + len(podium) + n + 1, 30, (130, 190, 255))
         paste_avatar(image, avatar, 735, middle, 25, (130, 190, 255))
         text(690, middle, name[:18], 28, anchor="rm")
-        text(140, middle, stats[0], 34, (130, 190, 255))
+        text(140, middle, f"{stats[0]} ELO", 30, (130, 190, 255))
         text(320, middle, record(stats), 20, (170, 180, 205))
     output = io.BytesIO()
     image.save(output, "PNG")
@@ -1894,6 +1894,22 @@ async def pool_game(ctx):
     view = PoolLobby(ctx.author.id)
     embed = discord.Embed(title="بلياردو", description="اختر طريقة اللعب.", color=discord.Color.green())
     view.message = await reply(ctx, embed=embed, view=view)
+
+
+RESET_USER_ID = 1562499649271763005
+
+
+@bot.command(name="تجديد")
+async def reset_top(ctx, target: str = None):
+    if ctx.author.id != RESET_USER_ID or target != "التوب":
+        return  # لغير صاحب الأمر البوت ما يرد
+    try:
+        await db("DEL", "bot:elo2")
+    except DB_ERRORS as error:
+        print(f"فشل تجديد التوب: {error!r}")
+        await reply(ctx, f"{ico('no')} تعذر التجديد، جرب بعد شوي.")
+        return
+    await reply(ctx, f"{ico('yes')} تجدد التوب، واللي يلعب من جديد يظهر فيه.")
 
 
 token = os.getenv("DISCORD_TOKEN")
