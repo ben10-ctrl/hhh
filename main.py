@@ -20,7 +20,7 @@ ADMIN_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "admin.png
 MENU_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "menu.png")
 E = {}  # الإيموجيات المخصصة
 EMOJI_NAMES = ("yes", "no", "trash", "edit", "on", "off", "up", "down", "left", "right",
-               "chess", "robot", "duel", "trophy", "draw", "eye", "ball8", "cue", "rack")
+               "chess", "robot", "duel", "trophy", "draw", "eye", "ball8", "cue", "rack", "c4")
 GAMES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "games.png")
 ACTIVE = set()  # (العضو، اللعبة) للألعاب الشغالة
 TYPES = {"افتار": "avatar", "أفتار": "avatar", "بنر": "banner"}
@@ -1497,7 +1497,7 @@ class Presence:
         return [player for player, count in self.missing.items() if count >= 2]
 
 
-GAME_NAMES = {"chess": "الشطرنج", "pool": "البلياردو"}
+GAME_NAMES = {"chess": "الشطرنج", "pool": "البلياردو", "connect4": "أربعة على التوالي"}
 
 
 async def report_solo(message, channel_id, user_id, instance_id, game="chess"):
@@ -1838,6 +1838,9 @@ async def chess_game(ctx):
 
 # ===== البلياردو =====
 class PoolLobby(discord.ui.View):
+    APP, TITLE, COMMAND, ICON = "pool", "بلياردو", "بلياردو", "ball8"
+    BUTTONS = ("cue", "rack")
+
     def __init__(self, host_id):
         super().__init__(timeout=180)
         self.host_id = host_id
@@ -1845,8 +1848,8 @@ class PoolLobby(discord.ui.View):
         self.message = None
         self.channel_id = None
         self.timer = None
-        self.solo.emoji = E.get("cue")
-        self.multi.emoji = E.get("rack")
+        self.solo.emoji = E.get(self.BUTTONS[0])
+        self.multi.emoji = E.get(self.BUTTONS[1])
 
     async def prepare(self, interaction, room):
         """يجهز الغرفة، ويرجّع False إذا ما قدر."""
@@ -1863,7 +1866,7 @@ class PoolLobby(discord.ui.View):
             return False
 
     def embed(self, text):
-        return discord.Embed(title="بلياردو", description=text, color=discord.Color.green())
+        return discord.Embed(title=self.TITLE, description=text, color=discord.Color.green())
 
     async def close(self, text):
         self.stop()
@@ -1900,9 +1903,9 @@ class PoolLobby(discord.ui.View):
     @discord.ui.button(label="دخول فردي", style=discord.ButtonStyle.primary)
     async def solo(self, interaction, button):
         if interaction.user.id != self.host_id:
-            await interaction.response.send_message("اكتب `..بلياردو` عشان تلعب.", ephemeral=True)
+            await interaction.response.send_message(f"اكتب `..{self.COMMAND}` عشان تلعب.", ephemeral=True)
             return
-        if not await self.prepare(interaction, {"app": "pool"}):
+        if not await self.prepare(interaction, {"app": self.APP}):
             return
         self.stop()
         instance_id = await open_window(interaction)
@@ -1910,7 +1913,7 @@ class PoolLobby(discord.ui.View):
         if self.channel_id in solo_tasks:
             solo_tasks[self.channel_id].cancel()
         solo_tasks[self.channel_id] = asyncio.create_task(
-            report_solo(interaction.message, self.channel_id, self.host_id, instance_id, "pool"))
+            report_solo(interaction.message, self.channel_id, self.host_id, instance_id, self.APP))
 
     @discord.ui.button(label="دخول جماعي", style=discord.ButtonStyle.success)
     async def multi(self, interaction, button):
@@ -1919,7 +1922,7 @@ class PoolLobby(discord.ui.View):
             if user_id != self.host_id:
                 await interaction.response.send_message("صاحب الأمر يختار أول.", ephemeral=True)
                 return
-            if not await self.prepare(interaction, {"app": "pool", "open": {".sv": "timestamp"}}):
+            if not await self.prepare(interaction, {"app": self.APP, "open": {".sv": "timestamp"}}):
                 return
             self.waiting = True
             self.message = interaction.message
@@ -1927,12 +1930,12 @@ class PoolLobby(discord.ui.View):
             button.label = "انضم للمباراة"
             button.disabled = True
             await open_window(interaction)
-            await self.message.edit(embed=self.embed(f"{ico('ball8')} جاري فتح نافذة <@{self.host_id}>..."), view=self)
+            await self.message.edit(embed=self.embed(f"{ico(self.ICON)} جاري فتح نافذة <@{self.host_id}>..."), view=self)
             if not await self.host_ready():
                 await self.close("انلغت المباراة، نافذة صاحبها ما اشتغلت.")
                 return
             button.disabled = False
-            await self.message.edit(embed=self.embed(f"{ico('ball8')} <@{self.host_id}> ينتظر لاعب واحد (دقيقة)."), view=self)
+            await self.message.edit(embed=self.embed(f"{ico(self.ICON)} <@{self.host_id}> ينتظر لاعب واحد (دقيقة)."), view=self)
             self.timer = asyncio.create_task(self.expire())
         elif user_id == self.host_id:
             await interaction.response.send_message("انتظر لاعب ثاني.", ephemeral=True)
@@ -1941,7 +1944,7 @@ class PoolLobby(discord.ui.View):
             instance_id = await open_window(interaction)
             await interaction.message.edit(embed=self.embed(f"<@{self.host_id}> {ico('duel')} <@{user_id}>"), view=WatchView())
             task = asyncio.create_task(report_result(
-                interaction.message, self.channel_id, self.host_id, user_id, instance_id, "pool"))
+                interaction.message, self.channel_id, self.host_id, user_id, instance_id, self.APP))
             watch_tasks.add(task)
             task.add_done_callback(watch_tasks.discard)
 
@@ -1967,6 +1970,17 @@ async def reset_top(ctx, target: str = None):
         await reply(ctx, f"{ico('no')} تعذر التجديد، جرب بعد شوي.")
         return
     await reply(ctx, f"{ico('yes')} تجدد التوب، واللي يلعب من جديد يظهر فيه.")
+
+
+class ConnectLobby(PoolLobby):
+    APP, TITLE, COMMAND, ICON = "connect4", "أربعة على التوالي", "اربعة", "c4"
+    BUTTONS = ("robot", "duel")
+
+
+@bot.command(name="اربعة", aliases=["أربعة", "اربعه", "أربعه"])
+async def connect_game(ctx):
+    view = ConnectLobby(ctx.author.id)
+    view.message = await reply(ctx, embed=view.embed(f"{ico('c4')} اختر طريقة اللعب."), view=view)
 
 
 token = os.getenv("DISCORD_TOKEN")
