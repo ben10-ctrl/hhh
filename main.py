@@ -20,7 +20,7 @@ ADMIN_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "admin.png
 MENU_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "menu.png")
 E = {}  # الإيموجيات المخصصة
 EMOJI_NAMES = ("yes", "no", "trash", "edit", "on", "off", "up", "down", "left", "right",
-               "chess", "robot", "duel", "trophy", "draw", "eye", "ball8", "cue", "rack", "c4")
+               "chess", "robot", "duel", "trophy", "draw", "eye", "ball8", "cue", "rack", "c4", "dots")
 GAMES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "games.png")
 ACTIVE = set()  # (العضو، اللعبة) للألعاب الشغالة
 TYPES = {"افتار": "avatar", "أفتار": "avatar", "بنر": "banner"}
@@ -524,9 +524,41 @@ async def play_2048(ctx):
         raise
 
 
+GAME_PAGES = ("games.png", "games2.png")
+
+
+class GamesView(discord.ui.View):
+    def __init__(self, user_id):
+        super().__init__(timeout=300)
+        self.user_id = user_id
+        self.page = 0
+        self.previous.disabled = True
+
+    async def interaction_check(self, interaction):
+        if interaction.user.id == self.user_id:
+            return True
+        await interaction.response.send_message("اكتب `..العاب` عشان تتصفح.", ephemeral=True)
+        return False
+
+    async def show(self, interaction, page):
+        self.page = page
+        self.previous.disabled = page == 0
+        self.next.disabled = page == len(GAME_PAGES) - 1
+        path = os.path.join(os.path.dirname(GAMES_FILE), GAME_PAGES[page])
+        await interaction.response.edit_message(attachments=[discord.File(path, GAME_PAGES[page])], view=self)
+
+    @discord.ui.button(label="السابق", style=discord.ButtonStyle.primary)
+    async def previous(self, interaction, button):
+        await self.show(interaction, self.page - 1)
+
+    @discord.ui.button(label="التالي", style=discord.ButtonStyle.primary)
+    async def next(self, interaction, button):
+        await self.show(interaction, self.page + 1)
+
+
 @bot.command(name="العاب", aliases=["ألعاب"])
 async def games_menu(ctx):
-    await reply(ctx, file=discord.File(GAMES_FILE, "games.png"))
+    await reply(ctx, file=discord.File(GAMES_FILE, "games.png"), view=GamesView(ctx.author.id))
 
 
 # ===== المتاهة المظلمة =====
@@ -1497,7 +1529,7 @@ class Presence:
         return [player for player, count in self.missing.items() if count >= 2]
 
 
-GAME_NAMES = {"chess": "الشطرنج", "pool": "البلياردو", "connect4": "أربعة على التوالي"}
+GAME_NAMES = {"chess": "الشطرنج", "pool": "البلياردو", "connect4": "أربعة على التوالي", "dots": "النقاط والمربعات"}
 
 
 async def report_solo(message, channel_id, user_id, instance_id, game="chess"):
@@ -1981,6 +2013,17 @@ class ConnectLobby(PoolLobby):
 async def connect_game(ctx):
     view = ConnectLobby(ctx.author.id)
     view.message = await reply(ctx, embed=view.embed(f"{ico('c4')} اختر طريقة اللعب."), view=view)
+
+
+class DotsLobby(PoolLobby):
+    APP, TITLE, COMMAND, ICON = "dots", "النقاط والمربعات", "مربعات", "dots"
+    BUTTONS = ("robot", "duel")
+
+
+@bot.command(name="مربعات", aliases=["نقاط"])
+async def dots_game(ctx):
+    view = DotsLobby(ctx.author.id)
+    view.message = await reply(ctx, embed=view.embed(f"{ico('dots')} اختر طريقة اللعب."), view=view)
 
 
 token = os.getenv("DISCORD_TOKEN")
