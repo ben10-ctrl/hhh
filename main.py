@@ -20,7 +20,7 @@ ADMIN_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "admin.png
 MENU_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "menu.png")
 E = {}  # الإيموجيات المخصصة
 EMOJI_NAMES = ("yes", "no", "trash", "edit", "on", "off", "up", "down", "left", "right",
-               "chess", "robot", "duel", "trophy", "draw", "eye")
+               "chess", "robot", "duel", "trophy", "draw", "eye", "ball8", "cue", "rack")
 GAMES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "games.png")
 ACTIVE = set()  # (العضو، اللعبة) للألعاب الشغالة
 TYPES = {"افتار": "avatar", "أفتار": "avatar", "بنر": "banner"}
@@ -1399,7 +1399,7 @@ async def match_running(channel_id):
 watch_tasks = set()
 
 
-async def report_result(message, channel_id, host_id, guest_id, instance_id):
+async def report_result(message, channel_id, host_id, guest_id, instance_id, game="chess"):
     """يراقب المباراة، ولما تنتهي يكتب النتيجة في الإيمبد."""
     text = "انتهت المباراة بدون نتيجة."
     started = time.monotonic()
@@ -1427,13 +1427,15 @@ async def report_result(message, channel_id, host_id, guest_id, instance_id):
         if over:
             break
     try:
-        if over == "draw":
+        if over == "draw" and game == "chess":
             await record_match(host_id, guest_id, 0.5)
-        elif over in ("w", "b"):
+        elif over in ("w", "b") and game == "chess":
             await record_match(host_id, guest_id, 1 if over == "w" else 0)
         elif over == "left" and len(leavers) == 1:  # اللي طلع يخسر
-            await record_match(host_id, guest_id, 0 if leavers[0] == host_id else 1)
-            text = f"{ico('no')} <@{leavers[0]}> خرج بنص المباراة وانحسبت عليه خسارة."
+            text = f"{ico('no')} <@{leavers[0]}> خرج بنص المباراة."
+            if game == "chess":
+                await record_match(host_id, guest_id, 0 if leavers[0] == host_id else 1)
+                text += " وانحسبت عليه خسارة."
     except DB_ERRORS as error:
         print(f"فشل حفظ الترتيب: {error!r}")
     view = WatchView()
@@ -1441,7 +1443,7 @@ async def report_result(message, channel_id, host_id, guest_id, instance_id):
     view.stop()
     try:
         await message.edit(
-            embed=discord.Embed(title="نتيجة الشطرنج", description=f"<@{host_id}> {ico('duel')} <@{guest_id}>\n\n{text}\nالوقت: **{clock(time.monotonic() - started)}**"),
+            embed=discord.Embed(title=f"نتيجة {GAME_NAMES[game]}", description=f"<@{host_id}> {ico('duel')} <@{guest_id}>\n\n{text}\nالوقت: **{clock(time.monotonic() - started)}**"),
             view=view)
     except discord.HTTPException as error:
         print(f"فشل كتابة النتيجة: {error!r}")
@@ -1495,7 +1497,10 @@ class Presence:
         return [player for player, count in self.missing.items() if count >= 2]
 
 
-async def report_solo(message, channel_id, user_id, instance_id):
+GAME_NAMES = {"chess": "الشطرنج", "pool": "البلياردو"}
+
+
+async def report_solo(message, channel_id, user_id, instance_id, game="chess"):
     text, ms = "ما وصلت نتيجة.", 0
     presence = Presence([user_id])
     outcome, level = None, 2
@@ -1514,23 +1519,23 @@ async def report_solo(message, channel_id, user_id, instance_id):
         level = data.get("level", level)
         if result:
             outcome = result
-            text = {"win": f"{ico('trophy')} فزت على البوت!", "loss": f"{ico('no')} فاز البوت بكش مات.",
+            text = {"win": f"{ico('trophy')} فزت على البوت!", "loss": f"{ico('no')} فاز البوت{' بكش مات' if game == 'chess' else ''}.",
                     "draw": f"{ico('draw')} تعادل."}[result]
             break
         if gone:
             outcome = "loss" if data and user_id in presence.seen else None  # الخروج خسارة
             text = f"{ico('no')} خرجت قبل نهاية المباراة."
             break
-    if level in BOT_ELO and ms:
+    if game == "chess" and level in BOT_ELO and ms:
         text += f"\nالخصم: بوت **{BOT_ELO[level]}**"
-    if outcome:
+    if outcome and game == "chess":
         try:
             await record_solo(user_id, outcome, level)
         except DB_ERRORS as error:
             print(f"فشل حفظ الترتيب: {error!r}")
     try:
         await message.edit(
-            embed=discord.Embed(title="نتيجة الشطرنج",
+            embed=discord.Embed(title=f"نتيجة {GAME_NAMES[game]}",
                                 description=f"<@{user_id}> {ico('duel')} {ico('robot')}\n\n{text}\nالوقت: **{clock(ms / 1000)}**"),
             view=None)
     except discord.HTTPException as error:
@@ -1834,65 +1839,117 @@ async def chess_game(ctx):
 # ===== البلياردو =====
 class PoolLobby(discord.ui.View):
     def __init__(self, host_id):
-        super().__init__(timeout=60)
+        super().__init__(timeout=180)
         self.host_id = host_id
         self.waiting = False
         self.message = None
+        self.channel_id = None
+        self.timer = None
+        self.solo.emoji = E.get("cue")
+        self.multi.emoji = E.get("rack")
 
     async def prepare(self, interaction, room):
         """يجهز الغرفة، ويرجّع False إذا ما قدر."""
+        self.channel_id = interaction.channel_id
         try:
-            if await match_running(interaction.channel_id):
+            if await match_running(self.channel_id):
                 await interaction.response.send_message("في مباراة شغالة بهذا الروم.", ephemeral=True)
                 return False
-            await room_request("PUT", str(interaction.channel_id), room)
+            await room_request("PUT", str(self.channel_id), room)
             return True
         except DB_ERRORS as error:
             print(f"فشل Firebase: {error!r}")
             await interaction.response.send_message("تعذر فتح اللعبة، جرب مرة ثانية.", ephemeral=True)
             return False
 
-    @discord.ui.button(label="دخول فردي", style=discord.ButtonStyle.primary)
-    async def solo(self, interaction, button):
-        if interaction.user.id != self.host_id:
-            await interaction.response.send_message("اكتب `..بلياردو` عشان تلعب.", ephemeral=True)
-        elif await self.prepare(interaction, {"app": "pool"}):
-            await open_window(interaction)
+    def embed(self, text):
+        return discord.Embed(title="بلياردو", description=text, color=discord.Color.green())
 
-    @discord.ui.button(label="دخول جماعي", style=discord.ButtonStyle.success)
-    async def multi(self, interaction, button):
-        if not self.waiting:
-            if interaction.user.id != self.host_id:
-                await interaction.response.send_message("صاحب الأمر يختار أول.", ephemeral=True)
-            elif await self.prepare(interaction, {"app": "pool", "open": {".sv": "timestamp"}}):
-                self.waiting = True
-                self.remove_item(self.solo)
-                button.label = "انضم للمباراة"
-                await open_window(interaction)
-                await interaction.message.edit(view=self)
-        elif interaction.user.id == self.host_id:
-            await interaction.response.send_message("انتظر لاعب ثاني.", ephemeral=True)
-        else:
-            self.stop()
-            await open_window(interaction)
-            await interaction.message.edit(
-                embed=discord.Embed(title="بلياردو", description=f"<@{self.host_id}> ضد <@{interaction.user.id}>"),
-                view=None)
-
-    async def on_timeout(self):
+    async def close(self, text):
+        self.stop()
         for item in self.children:
             item.disabled = True
         if self.message:
             try:
-                await self.message.edit(view=self)
+                await self.message.edit(embed=self.embed(f"{ico('no')} {text}"), view=self)
             except discord.HTTPException:
                 pass
+
+    async def host_ready(self):
+        for _ in range(40):
+            try:
+                if await room_request("GET", f"{self.channel_id}/players/p1"):
+                    return True
+            except DB_ERRORS:
+                pass
+            await asyncio.sleep(1)
+        return False
+
+    async def expire(self):
+        await asyncio.sleep(60)
+        if not self.is_finished():
+            try:
+                await room_request("PUT", f"{self.channel_id}/over", "timeout")
+            except DB_ERRORS as error:
+                print(f"فشل Firebase: {error!r}")
+            await self.close("انلغت المباراة، ما دخل أحد خلال دقيقة.")
+
+    async def on_timeout(self):
+        await self.close("انتهى وقت الاختيار.")
+
+    @discord.ui.button(label="دخول فردي", style=discord.ButtonStyle.primary)
+    async def solo(self, interaction, button):
+        if interaction.user.id != self.host_id:
+            await interaction.response.send_message("اكتب `..بلياردو` عشان تلعب.", ephemeral=True)
+            return
+        if not await self.prepare(interaction, {"app": "pool"}):
+            return
+        self.stop()
+        instance_id = await open_window(interaction)
+        await interaction.message.edit(embed=self.embed(f"{ico('robot')} <@{self.host_id}> يلعب ضد البوت..."), view=None)
+        if self.channel_id in solo_tasks:
+            solo_tasks[self.channel_id].cancel()
+        solo_tasks[self.channel_id] = asyncio.create_task(
+            report_solo(interaction.message, self.channel_id, self.host_id, instance_id, "pool"))
+
+    @discord.ui.button(label="دخول جماعي", style=discord.ButtonStyle.success)
+    async def multi(self, interaction, button):
+        user_id = interaction.user.id
+        if not self.waiting:
+            if user_id != self.host_id:
+                await interaction.response.send_message("صاحب الأمر يختار أول.", ephemeral=True)
+                return
+            if not await self.prepare(interaction, {"app": "pool", "open": {".sv": "timestamp"}}):
+                return
+            self.waiting = True
+            self.message = interaction.message
+            self.remove_item(self.solo)
+            button.label = "انضم للمباراة"
+            button.disabled = True
+            await open_window(interaction)
+            await self.message.edit(embed=self.embed(f"{ico('ball8')} جاري فتح نافذة <@{self.host_id}>..."), view=self)
+            if not await self.host_ready():
+                await self.close("انلغت المباراة، نافذة صاحبها ما اشتغلت.")
+                return
+            button.disabled = False
+            await self.message.edit(embed=self.embed(f"{ico('ball8')} <@{self.host_id}> ينتظر لاعب واحد (دقيقة)."), view=self)
+            self.timer = asyncio.create_task(self.expire())
+        elif user_id == self.host_id:
+            await interaction.response.send_message("انتظر لاعب ثاني.", ephemeral=True)
+        else:
+            self.stop()
+            instance_id = await open_window(interaction)
+            await interaction.message.edit(embed=self.embed(f"<@{self.host_id}> {ico('duel')} <@{user_id}>"), view=WatchView())
+            task = asyncio.create_task(report_result(
+                interaction.message, self.channel_id, self.host_id, user_id, instance_id, "pool"))
+            watch_tasks.add(task)
+            task.add_done_callback(watch_tasks.discard)
 
 
 @bot.command(name="بلياردو")
 async def pool_game(ctx):
     view = PoolLobby(ctx.author.id)
-    embed = discord.Embed(title="بلياردو", description="اختر طريقة اللعب.", color=discord.Color.green())
+    embed = view.embed(f"{ico('ball8')} اختر طريقة اللعب.")
     view.message = await reply(ctx, embed=embed, view=view)
 
 
